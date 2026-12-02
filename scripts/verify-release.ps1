@@ -5,18 +5,18 @@
   session, which is what fires the SessionStart hook). It checks everything that can be
   checked from outside the editor, then prints a short list of things only eyes can confirm.
 
-  This is NOT a read-only script, whatever an earlier version of this header said. Three
-  places write, all of them to the real ~/.claude:
+  Running this suite can write to the following locations:
 
     * the CLI section runs `--gates refresh`, which recompiles ~/.claude/gates.generated.md
       and reinstalls the managed block in CLAUDE.md and .codex/AGENTS.md,
     * the freshness section re-stamps the LastWriteTime of one gated memory file, by design,
       to prove the extension's watcher reacts,
-    * the installer suite writes inside its own sandbox home, not yours.
+    * if semantic recall probes run, recall.py can refresh a stale recall_index.json
+      in the memory stores it searches,
+    * the installer suite writes inside its own sandbox home.
 
-  Nothing here edits the BODY of a memory or a setting. Everything else is a read plus the
-  node test suite. That is why no automated test drives this file: it would recompile the
-  machine's live instruction files as a side effect.
+  Run this suite when the owner is ready to exercise the live instruction files and
+  the reloaded extension's watchers.
 
       powershell -ExecutionPolicy Bypass -File scripts\verify-release.ps1
 

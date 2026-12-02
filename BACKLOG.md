@@ -10,6 +10,21 @@ refuted claims, retracted figures, measurement hazards and standing decisions.
 
 Anything measured says so and names the date. Anything unverified says that too.
 
+**Released 2026-12-02 as [1.10.1](https://github.com/bigfnj/ai-acolyte/releases/tag/v1.10.1).**
+The tag points to `1d66931`, the merge of [PR #1](https://github.com/bigfnj/ai-acolyte/pull/1).
+All eight CI jobs passed on the [release branch](https://github.com/bigfnj/ai-acolyte/actions/runs/46942860061)
+and on [main](https://github.com/bigfnj/ai-acolyte/actions/runs/46943389596). The local suite
+passed 2,179 tests with two platform skips. With SQLite masked, it passed 2,149 with 32 skips.
+The post-merge audit passed 293 checks. The extension load audit below records the runtime changes.
+
+The [Release VSIX workflow](https://github.com/bigfnj/ai-acolyte/actions/runs/46944116071)
+ran on the tag by manual dispatch. Its artifact was attached to the release and downloaded again.
+All 68 entries matched the tested Windows build after normalizing text line endings. The published
+`ai-acolyte-v1101.vsix` has SHA-256 `57ab014368ec9fc6f140695fb531ccc03ec4ae01cd951e6d93eaad5a33f5d3e9`.
+Installing that download in an isolated VS Code profile passed all 17 packaged-handler checks
+and all six real-editor dashboard and review checks.
+Manual dispatch skips release pruning, so the previous three releases were still listed at verification.
+
 **Released 2026-10-26 as 1.10.0.** The tag `v1.10.0` is at `13e5de4`, the `--no-ff` merge of
 `release/1.10.0` (`fix/renamed-reference` and `feat/codex-consolidation`, built in parallel). It came
 from the owner's Problems panel: `missing-reference` warnings on Codex's MEMORY.md that were true but
@@ -222,6 +237,7 @@ Re-verify before acting on anything here, including this paragraph.
 
 | Disposition | Change and verification |
 | --- | --- |
+| FIXED | The release verifier's header now discloses that a semantic recall probe can refresh a stale search index. Its executable body matches the release tag. |
 | FIXED | Hidden background scans skip both candidate projections. Scan now reads one fresh overview. Each eligible candidate gets one coverage decision. The projection and coverage tests in `test/auto-learn-toggle.test.js` and `test/auto-learn-ui.test.js` fail against the preceding code. |
 | FIXED | Transcript appends use the configured debounce delay without rereading settings. Turning Auto Learn off cancels a pending scan and stops appends from scheduling another. `test/extension-activation.test.js` exercises the watcher and configuration listener. |
 | FIXED | Session updates redraw the Agent sessions card. Scan start updates the busy controls. Other dashboard refreshes can reuse the Claude memory report until a corpus or configuration change, with a five-minute fallback. `test/dashboard-view.test.js` checks visibility, stale data and failures. |

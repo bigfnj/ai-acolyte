@@ -56,7 +56,6 @@ function install(home, version, ...parts) {
 function memento() {
   const map = new Map();
   return {
-    map,
     get: (key, fallback) => (map.has(key) ? structuredClone(map.get(key)) : fallback),
     update: async (key, value) => { map.set(key, structuredClone(value)); },
     keys: () => [...map.keys()],
@@ -214,7 +213,12 @@ function session(t, home, globalState, { setting, choose } = {}) {
   return { timer, cleared, fire, deactivate, close, record };
 }
 
-const stored = (state) => [...state.map.values()];
+function stripModelSummary(state) {
+  const keys = state.keys().filter(key => key.startsWith('claudeStripModel.'));
+  if (keys.length === 0) return undefined;
+  assert.deepEqual(keys, ['claudeStripModel.lastCheck'], 'unexpected strip-model state keys');
+  return state.get(keys[0]);
+}
 const quiet = (out) => ({ lines: out.lines, warnings: out.warnings.length, informations: out.informations.length, errors: out.errors.length, logged: out.logged });
 
 test('the manifest declares claudeStripModelCheck: a boolean, on by default, machine-scoped', () => {
@@ -236,8 +240,8 @@ test('a new binary is scanned on a worker thread, never on the host thread, and 
   assert.equal(out.workers.length, 1, 'the scan did not run on a worker thread');
   assert.equal(out.hostChecks.length, 0, 'check() ran on the extension host thread');
   assert.match(JSON.stringify(out.workers[0].workerData), /claude\.exe/);
-  const [summary, ...rest] = stored(state);
-  assert.equal(rest.length, 0, 'one entry, not one per check');
+  const summary = stripModelSummary(state);
+  assert.ok(summary, 'the scan must store its summary in claudeStripModel.lastCheck');
   assert.deepEqual([summary.status, summary.version, summary.count], ['same', '2.1.300', KNOWN.length]);
   assert.ok(summary.key.startsWith(file), `the key is built from the binary's path: ${summary.key}`);
 });
@@ -296,7 +300,7 @@ test('a changed list warns once per binary, naming the version and the names; Sh
   assert.equal(out.shown, 1, 'Show details did not open the output channel');
   const log = out.lines.join('\n');
   for (const part of ['2.1.301', 'NEW_SAFE_VAR', 'TZ']) assert.ok(log.includes(part), `the log does not name ${part}:\n${log}`);
-  assert.equal(stored(state)[0].status, 'drift');
+  assert.equal(stripModelSummary(state)?.status, 'drift');
   await window.close();
 
   const next = session(t, home, state, { choose: 'Show details' });
@@ -327,7 +331,7 @@ test('no Claude Code installed is silent, and stores nothing', OPTIONS, async (t
   const out = await window.fire();
   assert.equal(out.workers.length, 0);
   assert.deepEqual(quiet(out), { lines: [], warnings: 0, informations: 0, errors: 0, logged: [] });
-  assert.deepEqual(stored(state), []);
+  assert.equal(stripModelSummary(state), undefined);
 });
 
 test('a list the scan cannot locate logs one line, is stored, and is not re-scanned on the next start', OPTIONS, async (t) => {
@@ -340,7 +344,7 @@ test('a list the scan cannot locate logs one line, is stored, and is not re-scan
   assert.equal(out.lines.length, 1, `one line, not ${out.lines.length}`);
   assert.match(out.lines[0], /Claude Code 2\.1\.303: strip model not checked, .*could not be located/);
   assert.deepEqual([out.warnings.length, out.informations.length, out.errors.length], [0, 0, 0]);
-  assert.equal(stored(state)[0].status, 'undecided');
+  assert.equal(stripModelSummary(state)?.status, 'undecided');
   await first.close();
 
   // MUTATION: store the key only when the status is 'same' or 'drift'. The second start scans the
@@ -362,7 +366,7 @@ test('deactivate clears the timer, which is unref\'d, and a timer that fires aft
   assert.ok(window.cleared.has(window.timer), 'deactivate left the deferred check armed');
   const out = await window.fire();
   assert.equal(out.workers.length, 0, 'a check ran against a torn-down extension');
-  assert.deepEqual(stored(state), []);
+  assert.equal(stripModelSummary(state), undefined);
 });
 
 test('claudeStripModelCheck false in user settings disables it; a workspace value cannot', OPTIONS, async (t) => {
@@ -374,7 +378,7 @@ test('claudeStripModelCheck false in user settings disables it; a workspace valu
   const userOff = session(t, home, off, { setting: { globalValue: false } });
   const out = await userOff.fire();
   assert.equal(out.workers.length, 0, 'the user turned it off and it still scanned');
-  assert.deepEqual(stored(off), []);
+  assert.equal(stripModelSummary(off), undefined);
   await userOff.close();
 
   // MUTATION: read it with getConfiguration().get() instead of userSetting. The workspace value

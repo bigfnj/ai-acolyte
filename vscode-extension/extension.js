@@ -1202,7 +1202,7 @@ function autoSyncRecallIfStale() {
     // Best-effort, but never silent. Three reachable throwers sit inside this try --
     // memoryReport(), recallStatus() and cfg() -- and recording nothing meant the recall
     // index could stop syncing for the life of the window with no trace anywhere.
-    // It also recurs: the startup timer (extension.js:3594#recallSyncTimer) is one-shot, but
+    // It also recurs: the startup timer (extension.js:3597#recallSyncTimer) is one-shot, but
     // memBounce re-enters here on every MEMORY.md write, so a deterministic throw fires again
     // on every trigger and a broken run logged identically to a working one.
     console.error('ai-acolyte: auto recall sync could not run —', err);
@@ -1590,7 +1590,7 @@ function runAutoLearnWorker(operation, ...args) {
 // manager now refuses to carry two names for one function and a test says so.
 //
 // The `?.` and the {} are NOT the same thing and stay: getAutoLearnManager() is nulled
-// for the whole of deactivate() (extension.js:7456#autoLearnManager), so a refresh
+// for the whole of deactivate() (extension.js:7502#autoLearnManager), so a refresh
 // racing a teardown really can arrive here with nothing.
 function managerStatus(manager) {
   return typeof manager?.status === 'function' ? manager.status() : {};
@@ -1849,12 +1849,12 @@ async function runAutoLearnScan(manual = false, userInitiated = false) {
     return null;
   } finally {
     // Only if this scan still owns the latch. deactivate() guards its own clear the
-    // same way (extension.js:7520#autoLearnBusy) and that guard was UNFALSIFIABLE until
+    // same way (extension.js:7566#autoLearnBusy) and that guard was UNFALSIFIABLE until
     // this one existed — deleting it left the suite green, because this line cleared the
     // latch for it on every path. Both halves are needed and the pair is one rule.
     //
     // The hole: two scans really can overlap, because activate() releases the latch
-    // unconditionally so that a wedged predecessor cannot strand it (extension.js:3292#autoLearnBusy).
+    // unconditionally so that a wedged predecessor cannot strand it (extension.js:3295#autoLearnBusy).
     // One boolean cannot track two, so whichever settles FIRST used to clear it, and a
     // predecessor settling after a re-activate opened "already running" for a scan
     // that was still running. A second worker was then dispatched against it.
@@ -2379,14 +2379,19 @@ function readRuleUsageFingerprint({ fresh = false } = {}) {
   return ruleUsageFingerprintMemo;
 }
 
-function ruleUsageState(allow, { fresh = false } = {}) {
+function ruleUsageState(allow, options = {}) {
+  const fresh = options.fresh === true;
   if (fresh) {
     ruleUsageMemo = null;
     ruleUsageIncompleteMemo = null;
   }
   const saved = readRuleUsage();
   let policyFingerprint = null;
-  try { policyFingerprint = readRuleUsageFingerprint({ fresh }); } catch { /* incomplete live policy */ }
+  try {
+    policyFingerprint = Object.prototype.hasOwnProperty.call(options, 'settings')
+      ? currentRuleUsageFingerprint({ home: os.homedir(), settingsPath: SETTINGS, settings: options.settings })
+      : readRuleUsageFingerprint({ fresh });
+  } catch { /* incomplete live policy */ }
   const summary = summarizeRuleUsage(allow, saved, { policyFingerprint });
   const current = typeof policyFingerprint === 'string' && freshRuleUsage(saved, policyFingerprint, {
     maxAgeMs: RULE_USAGE_MAX_AGE_MS,
@@ -2402,16 +2407,14 @@ function ruleUsageState(allow, { fresh = false } = {}) {
   };
 }
 
-function ruleUsageNoUseEligible(permission) {
-  let live;
-  try { live = readSettingsState(); } catch { return false; }
-  if (live.state !== SETTINGS_PRESENT) return false;
-  const permissions = live.settings?.permissions;
+function ruleUsageNoUseEligible(permission, settings) {
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return false;
+  const permissions = settings.permissions;
   if (permissions !== undefined && (!permissions || typeof permissions !== 'object' || Array.isArray(permissions))) return false;
   if (!['allow', 'ask', 'deny'].every((key) => permissions?.[key] === undefined ||
       (Array.isArray(permissions[key]) && permissions[key].every((entry) => typeof entry === 'string')))) return false;
   const allow = Array.isArray(permissions?.allow) ? permissions.allow : [];
-  const usage = ruleUsageState(allow, { fresh: true });
+  const usage = ruleUsageState(allow, { fresh: true, settings });
   return usage.actionable && usage.summary.noUseRules.includes(permission);
 }
 
@@ -5334,6 +5337,45 @@ function removeAllowEntry(perm) {
   }
 }
 
+// The no-use picker is different from an ordinary explicitly selected removal:
+// the permission is offered by a count of the whole effective policy. Re-run that
+// decision against writeTransform's own fresh settings read, while the cooperative
+// policy-writer lock is held. Its byte compare then retries if a non-locking writer
+// changes settings during the transform. The high-water backup is pruned only after
+// the settings replacement actually commits.
+function removeNoUseAllowEntry(perm, generation) {
+  if (!perm) return { removed: false, stale: true };
+  try {
+    let write;
+    getPolicyLock().locked(() => {
+      write = settingsWriter.writeTransform((latest) => {
+        if (!isCurrentActivation(generation) ||
+            !ruleUsageNoUseEligible(perm, latest)) {
+          return { changed: false, settings: latest, stale: true };
+        }
+        const permissions = latest.permissions;
+        const allow = permissions.allow.filter((entry) => entry !== perm);
+        if (allow.length === permissions.allow.length) {
+          return { changed: false, settings: latest, stale: true };
+        }
+        const settings = { ...latest, permissions: { ...permissions, allow } };
+        return { changed: true, settings, allow,
+          deny: Array.isArray(permissions.deny) ? permissions.deny : [] };
+      });
+      if (!write.wrote) return;
+      backupPolicy(write.result.allow, write.result.deny);
+      forgetFromBackup({ allow: [perm] });
+    });
+    if (!write?.wrote) return { removed: false, stale: write?.result?.stale === true };
+    lastRun = Date.now();
+    vscode.window.setStatusBarMessage(`$(shield) ai-acolyte: removed ${perm}`, 4000);
+    return { removed: true, stale: false };
+  } catch (err) {
+    vscode.window.showErrorMessage(`ai-acolyte: remove failed — ${err.message}`);
+    return { removed: false, stale: false };
+  }
+}
+
 // The whole wildcard list, with a filter box. The sidebar shows the first dozen
 // and defers here, because the list is longest exactly when the tool is working:
 // 404 of 423 entries on the machine this was built for, the longest 137
@@ -5373,6 +5415,7 @@ async function showWildcardPicker() {
 }
 
 async function confirmClaudePermissionRemoval(permission, { revalidateNoUse = false } = {}) {
+  const generation = activationGeneration;
   // Confirmed, unlike the sidebar's hover-revealed ✕, because Enter on a
   // filtered list is easy to mis-hit and this is NOT recoverable: the prune
   // deliberately drops the entry from the high-water-mark backup too, so
@@ -5391,11 +5434,14 @@ async function confirmClaudePermissionRemoval(permission, { revalidateNoUse = fa
   // high-water backup, and the comment above says in as many words that the pair
   // is not recoverable. A prune that lands after teardown is the same write with
   // nobody left to report it.
-  if (deactivated) return;
-  if (revalidateNoUse && !ruleUsageNoUseEligible(permission)) {
-    vscode.window.showWarningMessage(
-      'AI Acolyte: the rule-use count changed, is out of date, or the last recount was incomplete. Nothing was removed; Count now before reviewing it again.');
-    dashboard?.refresh();
+  if (!isCurrentActivation(generation)) return;
+  if (revalidateNoUse) {
+    const result = removeNoUseAllowEntry(permission, generation);
+    if (result.stale) {
+      vscode.window.showWarningMessage(
+        'AI Acolyte: the rule-use count changed, is out of date, or the last recount was incomplete. Nothing was removed; Count now before reviewing it again.');
+    }
+    if (result.removed || result.stale) dashboard?.refresh();
     return;
   }
   if (removeAllowEntry(permission)) dashboard?.refresh();

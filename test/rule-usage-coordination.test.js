@@ -10,7 +10,7 @@ const { fork } = require('node:child_process');
 const { Worker } = require('node:worker_threads');
 
 const {
-  allowFingerprint, ruleUsageFingerprint, ruleKey, countOffThread, freshRuleUsage,
+  allowFingerprint, ruleUsageFingerprint, currentRuleUsageFingerprint, ruleKey, countOffThread, freshRuleUsage,
   summarizeRuleUsage, usesOf,
   ruleUsagePath, ruleUsageIncompletePath,
 } = require('../src/rule-usage');
@@ -130,6 +130,31 @@ test('policy identity keeps user and managed blocker buckets distinct', () => {
     ruleUsageFingerprint({ allow, deny: [rule] }),
     ruleUsageFingerprint({ allow, ask: [rule] }),
     'each live policy bucket stays explicit in the saved input identity');
+});
+
+test('a guarded writer fingerprints its exact settings snapshot plus live managed blockers', (t) => {
+  const diskAllow = ['Bash(disk *)'];
+  const home = tempHome(t, diskAllow);
+  const policyPath = path.join(home, '.claude', 'remote-settings.json');
+  const snapshot = { permissions: {
+    allow: ['Bash(snapshot *)'], deny: ['Bash(denied *)'], ask: ['Bash(asked *)'],
+  } };
+  const managedDeny = ['Bash(managed-denied *)'];
+  const managedAsk = ['Bash(managed-asked *)'];
+  fs.writeFileSync(policyPath, JSON.stringify({ permissions: { deny: managedDeny, ask: managedAsk } }));
+
+  const actual = currentRuleUsageFingerprint({
+    home, settingsPath: path.join(home, '.claude', 'settings.json'), policyPath, settings: snapshot,
+  });
+  assert.equal(actual, ruleUsageFingerprint({
+    allow: snapshot.permissions.allow,
+    deny: snapshot.permissions.deny,
+    ask: snapshot.permissions.ask,
+    managedDeny,
+    managedAsk,
+  }));
+  assert.notEqual(actual, ruleUsageFingerprint({ allow: diskAllow, managedDeny, managedAsk }),
+    'the guarded decision reread settings instead of fingerprinting the transform snapshot');
 });
 
 test('per-row use lookups validate only the requested record', () => {

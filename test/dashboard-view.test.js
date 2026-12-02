@@ -907,7 +907,7 @@ test('one push per burst, and the push never runs the wildcarding pass', async (
 // THE WRITE PATH. The test above seeds an already-optimal list, so it exercises the
 // branch where runWildcarding finds a fixed point and returns without writing. On a list
 // that is NOT a fixed point the pass runs TWICE, and the source says so unconditionally at
-// vscode-extension/extension.js:4104#twice -- once for the unlocked probe that decides whether
+// vscode-extension/extension.js:4107#twice -- once for the unlocked probe that decides whether
 // there is work, and once for the authoritative in-lock recompute the write is built from.
 // Handing writeAllow the probe snapshot instead lets another writer land between the two
 // and have a stale removal replayed over its state.
@@ -3227,16 +3227,109 @@ test('stale and incomplete rule-use counts offer Count now instead of no-use rev
   }
 });
 
-test('an open no-use picker revalidates after confirmation and refuses a newly stale policy', async (t) => {
+test('an open no-use picker revalidates inside the guarded writer and refuses a newly stale policy', async (t) => {
+  const { ruleKey, allowFingerprint, ruleUsageFingerprint } = require('../src/rule-usage');
+  const env = setup(t);
+  const permission = 'Bash(./scripts/build.sh --release)';
+  const allow = [permission];
+  const deny = ['Bash(./scripts/build.sh *)'];
+  env.write({ permissions: { allow, deny, ask: [] } });
+  const dir = path.join(env.tempHome, '.claude', 'wildcarding');
+  const resultFile = path.join(dir, 'rule-usage.json');
+  const backupFile = path.join(env.tempHome, '.claude', 'backups', 'allow-list.latest.json');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(path.dirname(backupFile), { recursive: true });
+  fs.writeFileSync(backupFile, JSON.stringify({ allow, deny: [] }, null, 2) + '\n');
+  fs.writeFileSync(resultFile, JSON.stringify({
+    version: 1, computedAt: new Date().toISOString(), since: '2026-08-07T13:34:53.801Z',
+    calls: 20, files: 1, errors: 0, unreadable: 0, allowFingerprint: allowFingerprint(allow),
+    policyFingerprint: ruleUsageFingerprint({ allow, deny, ask: [], managedDeny: [], managedAsk: [] }),
+    rules: { [ruleKey(permission)]: { uses: 0, lastUsedAt: null } },
+  }));
+  let confirmationResolve;
+  const confirmation = new Promise((resolve) => { confirmationResolve = resolve; });
+  let confirmationShown = false;
+  const app = harness(env.tempHome, {
+    quickPick: (items) => items.find((item) => item.label === permission),
+    warningAnswer: ({ message }) => {
+      if (message !== 'Remove this Claude permission?') return undefined;
+      confirmationShown = true;
+      return confirmation;
+    },
+  });
+  try {
+    const action = app.commands.get('permission-wildcarding.viewPermissions')({ filter: 'no-use' });
+    for (let index = 0; index < 20 && !confirmationShown; index += 1) await Promise.resolve();
+    assert.equal(confirmationShown, true, 'precondition: the removal confirmation never opened');
+
+    // Land the policy change after the answer, at the guarded writer's entry.
+    // A pre-write check outside the transform cannot see this interleaving.
+    app.locks.insideLock = () => {
+      app.locks.insideLock = null;
+      env.write({ permissions: { allow, deny: [], ask: [] } });
+    };
+    confirmationResolve('Remove');
+    await action;
+    assert.deepEqual(env.read().permissions.allow, allow,
+      'the confirmed picker removed a rule using its pre-writer usage result');
+    assert.deepEqual(JSON.parse(fs.readFileSync(backupFile, 'utf8')).allow, allow,
+      'a refused no-use removal pruned the only recoverable backup copy');
+    assert.equal(app.locks.count, 1, 'the no-use removal never entered the cooperative policy lock');
+    assert.ok(app.shown.some((item) => item.level === 'warning' &&
+      /rule-use count changed, is out of date, or the last recount was incomplete/.test(item.message)),
+    'the stale confirmation was refused without explaining how to refresh it');
+  } finally {
+    confirmationResolve?.(undefined);
+    await app.dispose();
+  }
+});
+
+test('a current no-use confirmation removes the rule and its backup through the guarded writer', async (t) => {
   const { ruleKey, allowFingerprint, ruleUsageFingerprint } = require('../src/rule-usage');
   const env = setup(t);
   const permission = 'Bash(./scripts/build.sh --release)';
   const allow = [permission];
   env.write({ permissions: { allow, deny: [], ask: [] } });
   const dir = path.join(env.tempHome, '.claude', 'wildcarding');
-  const resultFile = path.join(dir, 'rule-usage.json');
+  const backupFile = path.join(env.tempHome, '.claude', 'backups', 'allow-list.latest.json');
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(resultFile, JSON.stringify({
+  fs.mkdirSync(path.dirname(backupFile), { recursive: true });
+  fs.writeFileSync(backupFile, JSON.stringify({ allow, deny: [] }, null, 2) + '\n');
+  fs.writeFileSync(path.join(dir, 'rule-usage.json'), JSON.stringify({
+    version: 1, computedAt: new Date().toISOString(), since: '2026-08-07T13:34:53.801Z',
+    calls: 20, files: 1, errors: 0, unreadable: 0, allowFingerprint: allowFingerprint(allow),
+    policyFingerprint: ruleUsageFingerprint({ allow, deny: [], ask: [], managedDeny: [], managedAsk: [] }),
+    rules: { [ruleKey(permission)]: { uses: 0, lastUsedAt: null } },
+  }));
+  const app = harness(env.tempHome, {
+    quickPick: (items) => items.find((item) => item.label === permission),
+    warningAnswer: ({ message }) => message === 'Remove this Claude permission?' ? 'Remove' : undefined,
+  });
+  try {
+    await app.commands.get('permission-wildcarding.viewPermissions')({ filter: 'no-use' });
+    assert.deepEqual(env.read().permissions.allow, [], 'the current confirmed no-use rule was not removed');
+    assert.deepEqual(JSON.parse(fs.readFileSync(backupFile, 'utf8')).allow, [],
+      'the committed removal remained in the high-water backup');
+    assert.equal(app.locks.count, 1, 'the confirmed no-use removal bypassed the cooperative policy lock');
+    assert.ok(!app.shown.some((item) => item.level === 'warning' && /rule-use count changed/.test(item.message)),
+      'a current confirmed removal was reported as stale');
+  } finally {
+    await app.dispose();
+  }
+});
+
+test('a no-use confirmation answered after reactivation cannot remove or prune the old activation rule', async (t) => {
+  const { ruleKey, allowFingerprint, ruleUsageFingerprint } = require('../src/rule-usage');
+  const env = setup(t);
+  const permission = 'Bash(./scripts/build.sh --release)';
+  const allow = [permission];
+  env.write({ permissions: { allow, deny: [], ask: [] } });
+  const dir = path.join(env.tempHome, '.claude', 'wildcarding');
+  const backupFile = path.join(env.tempHome, '.claude', 'backups', 'allow-list.latest.json');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(path.dirname(backupFile), { recursive: true });
+  fs.writeFileSync(backupFile, JSON.stringify({ allow, deny: [] }, null, 2) + '\n');
+  fs.writeFileSync(path.join(dir, 'rule-usage.json'), JSON.stringify({
     version: 1, computedAt: new Date().toISOString(), since: '2026-08-07T13:34:53.801Z',
     calls: 20, files: 1, errors: 0, unreadable: 0, allowFingerprint: allowFingerprint(allow),
     policyFingerprint: ruleUsageFingerprint({ allow, deny: [], ask: [], managedDeny: [], managedAsk: [] }),
@@ -3257,17 +3350,15 @@ test('an open no-use picker revalidates after confirmation and refuses a newly s
     const action = app.commands.get('permission-wildcarding.viewPermissions')({ filter: 'no-use' });
     for (let index = 0; index < 20 && !confirmationShown; index += 1) await Promise.resolve();
     assert.equal(confirmationShown, true, 'precondition: the removal confirmation never opened');
-
-    // The policy changes while the modal is open. The row was a valid zero-use
-    // candidate when selected, but the confirmed write must re-read this state.
-    env.write({ permissions: { allow, deny: ['Bash(git status *)'], ask: [] } });
+    await app.extension.deactivate();
+    app.extension.activate({ subscriptions: [] });
     confirmationResolve('Remove');
     await action;
     assert.deepEqual(env.read().permissions.allow, allow,
-      'the confirmed picker removed a rule using its pre-modal usage result');
-    assert.ok(app.shown.some((item) => item.level === 'warning' &&
-      /rule-use count changed, is out of date, or the last recount was incomplete/.test(item.message)),
-    'the stale confirmation was refused without explaining how to refresh it');
+      'a retired activation removed a rule after its confirmation was answered');
+    assert.deepEqual(JSON.parse(fs.readFileSync(backupFile, 'utf8')).allow, allow,
+      'a retired activation pruned the rule from backup');
+    assert.equal(app.locks.count, 0, 'a retired activation entered the writer after reload');
   } finally {
     confirmationResolve?.(undefined);
     await app.dispose();

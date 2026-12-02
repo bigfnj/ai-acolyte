@@ -294,7 +294,12 @@ function analyzeRuleUsage(options) {
 function readRuleUsageInputs(options = {}) {
   const home = options.home || os.homedir();
   const settingsPath = options.settingsPath || path.join(home, '.claude', 'settings.json');
-  const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8').replace(/^\uFEFF/, ''));
+  // A guarded settings transform already owns one exact parsed snapshot. Let it
+  // fingerprint those bytes directly rather than rereading a path that may have
+  // moved between the transform input and its compare-before-replace check.
+  const settings = Object.prototype.hasOwnProperty.call(options, 'settings')
+    ? options.settings
+    : JSON.parse(fs.readFileSync(settingsPath, 'utf8').replace(/^\uFEFF/, ''));
   const permissions = settings && typeof settings.permissions === 'object' && settings.permissions ? settings.permissions : {};
   const strings = (list) => (Array.isArray(list) ? list.filter((rule) => typeof rule === 'string') : []);
   const policy = readPolicy({ home, policyPath: options.policyPath });

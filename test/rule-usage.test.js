@@ -192,7 +192,7 @@ test('the pass runs on its own thread, and a thread ended early rejects instead 
   assert.equal(result.rules[ruleKey('Bash(git *)')].uses, 1);
   assert.equal(result.calls, 1);
   // Teardown ends a pass in flight (extension.js deactivate); its promise must settle.
-  const ended = countOffThread({ home });
+  const ended = countOffThread({ home, force: true });
   ended.terminate();
   await assert.rejects(ended.promise, /exited|terminat/i);
   // A settings file that cannot be read is an error on the thread too, not a list of zeroes.

@@ -218,9 +218,22 @@ Re-verify before acting on anything here, including this paragraph.
 
 ---
 
+## Extension load audit (2026-12-02)
+
+| Disposition | Change and verification |
+| --- | --- |
+| FIXED | Hidden background scans skip both candidate projections. Scan now reads one fresh overview. Each eligible candidate gets one coverage decision. The projection and coverage tests in `test/auto-learn-toggle.test.js` and `test/auto-learn-ui.test.js` fail against the preceding code. |
+| FIXED | Transcript appends use the configured debounce delay without rereading settings. Turning Auto Learn off cancels a pending scan and stops appends from scheduling another. `test/extension-activation.test.js` exercises the watcher and configuration listener. |
+| FIXED | Session updates redraw the Agent sessions card. Scan start updates the busy controls. Other dashboard refreshes can reuse the Claude memory report until a corpus or configuration change, with a five-minute fallback. `test/dashboard-view.test.js` checks visibility, stale data and failures. |
+| FIXED | Native Codex memory diagnostics and passive gate maintenance can share a corpus read. Gate writes verify current sources under lock. The native gate and memory snapshot tests cover concurrent changes, source edits during review and teardown. |
+| FIXED | A dedicated cross-window lock coordinates rule-use counts. A contender skips the duplicate pass, and the winner checks freshness and the current allow list before publishing. `test/rule-usage-coordination.test.js` exercises independent hosts, crashes, termination and stale answers. |
+| FIXED | An unavailable history root, a vanished transcript or a partial recount cannot publish false zero-use totals. `test/rule-usage-inventory.test.js` distinguishes inaccessible history from a readable empty folder. |
+| FIXED | Extension teardown cancels its six-second deadline after child cleanup finishes. The activation regression tracks live timer handles through folder changes, panel disposal and teardown. |
+| FIXED | The line-reference tests give their Git children the exact path of each disposable repository. The ownership check now works when Windows assigns a different owner to the fixture. All 18 reference tests passed in that environment. |
+
 ## Open
 
-Nothing open (2026-10-20, after 1.9.4). A new entry carries its evidence and its date.
+Nothing open after the 2026-12-02 extension load audit. A new entry carries its evidence and its date.
 
 ---
 

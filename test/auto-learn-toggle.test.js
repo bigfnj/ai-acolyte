@@ -16,7 +16,7 @@
 // modal, with its detail, because the file the toggle edits is named there.
 //
 // Harness copied, not shared, per the suite's standing decision
-// (test/extension-activation.test.js:510#sharing).
+// (test/extension-activation.test.js:520#sharing).
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -158,7 +158,18 @@ async function windowOver(t, tiers = {}, options = {}) {
       }) };
     }
     if (parent?.filename === extensionPath && request.startsWith('./src/')) {
-      return originalLoad.call(this, path.join(rootSrc, request.slice('./src/'.length)), parent, isMain);
+      const shared = originalLoad.call(this, path.join(rootSrc, request.slice('./src/'.length)), parent, isMain);
+      if (request === './src/auto-learn-manager' && options.projections) {
+        return { ...shared, createAutoLearnManager(config) {
+          const manager = shared.createAutoLearnManager(config);
+          for (const name of ['overview', 'status', 'listCandidates']) {
+            const read = manager[name];
+            manager[name] = (...args) => { options.projections.push(name); return read(...args); };
+          }
+          return manager;
+        } };
+      }
+      return shared;
     }
     if (request === './memoryLint' && parent?.filename === extensionPath) {
       return {
@@ -214,6 +225,27 @@ async function windowOver(t, tiers = {}, options = {}) {
     ignored: (key) => lines.filter((line) => line.includes(` setting ${key}=`) && line.includes(' ignored: ')),
   };
 }
+
+test('a hidden background scan skips candidate projections and Scan now builds one overview', async (t) => {
+  const projections = [];
+  const app = await windowOver(t, { [KEY]: { globalValue: false } }, { projections });
+  await app.toggle();
+  await until(() => app.scans().length === 1, 4000, 'background scan did not finish');
+  assert.deepEqual(projections, []);
+  await app.commands.get('permission-wildcarding.autoLearnScan')();
+  assert.deepEqual(projections, ['overview']);
+  assert.ok(app.messages.some(message => message.includes('0 safe, 0 review, 0 still observing')));
+});
+
+test('Scan now uses the selected mode while background scans are off', async (t) => {
+  const app = await windowOver(t, {
+    [KEY]: { globalValue: false }, 'autoLearn.mode': { globalValue: 'auto-safe' },
+  });
+  await app.commands.get('permission-wildcarding.autoLearnScan')();
+  assert.equal(app.scans().length, 1);
+  assert.equal(app.scans()[0].request.mode, 'auto-safe');
+  assert.equal(app.armed(), 0);
+});
 
 test('the toggle turns Auto Learn off in user settings and disarms the periodic scan, then back on', async (t) => {
   const app = await windowOver(t);

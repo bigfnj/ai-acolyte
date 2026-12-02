@@ -32,6 +32,21 @@ test('one holder at a time, and the lock is released on both paths', (t) => {
   assert.equal(second.locked(() => 'ran'), 'ran');
 });
 
+test('an explicit lease keeps the same ownership and recovery guarantees as locked()', (t) => {
+  const lockPath = tempLock(t);
+  const first = createPolicyLock({ lockPath });
+  const second = createPolicyLock({ lockPath });
+  const lease = first.acquire();
+  assert.ok(fs.existsSync(lockPath));
+  assert.throws(() => second.acquire(), (error) => error.code === POLICY_LOCK_CODE);
+  assert.equal(lease.release(), true);
+  assert.equal(lease.release(), false, 'release is idempotent and cannot remove a successor');
+  const successor = second.acquire();
+  assert.ok(fs.existsSync(lockPath));
+  assert.equal(successor.release(), true);
+  assert.equal(fs.existsSync(lockPath), false);
+});
+
 // One string per condition. The thrown message used to be a second wording of the same
 // fact ("Auto Learn is already running (lock: …)") that every consumer threw away and
 // replaced with POLICY_LOCK_BUSY_MESSAGE by hand, so the two could drift and only the

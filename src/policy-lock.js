@@ -149,7 +149,12 @@ function createPolicyLock(options = {}) {
     }
   }
 
-  function locked(operation) {
+  // Take the lock without coupling its lifetime to a synchronous callback. Long-running
+  // read-only work uses this form with a DEDICATED lock path: the host owns the lease while a
+  // worker thread runs, then releases it when that thread answers, crashes, or is terminated.
+  // `locked` below remains the policy-writer API and delegates to this same acquisition path,
+  // so its recovery and ownership rules cannot drift from the lease form.
+  function acquire() {
     fs.mkdirSync(path.dirname(lockPath), { recursive: true });
     const owner = crypto.randomBytes(16).toString('hex');
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -186,11 +191,23 @@ function createPolicyLock(options = {}) {
       }
       throw failure;
     }
-    try { return operation(); }
-    finally { removeOwnedLock(owner); }
+    let released = false;
+    return {
+      release() {
+        if (released) return false;
+        released = true;
+        return removeOwnedLock(owner);
+      },
+    };
   }
 
-  return { locked, path: lockPath };
+  function locked(operation) {
+    const lease = acquire();
+    try { return operation(); }
+    finally { lease.release(); }
+  }
+
+  return { acquire, locked, path: lockPath };
 }
 
 // A lock file that was created but never filled in, and how long it is honoured.

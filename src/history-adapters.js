@@ -1879,7 +1879,7 @@ function readRange(file, start, length, chunk = READ_CHUNK_BYTES) {
     // failure (EBADF after an interrupted read, EIO on a disconnected share)
     // would land there instead of the EACCES or ERR_OUT_OF_RANGE that says what
     // actually went wrong, and the descriptor is already unusable either way.
-    // `src/policy-lock.js:171#closeSync` and `atomicWrite` in auto-learn-manager.js wrap
+    // `src/policy-lock.js:176#closeSync` and `atomicWrite` in auto-learn-manager.js wrap
     // theirs for the same reason; this was the one that did not.
     try { fs.closeSync(descriptor); } catch {}
   }
@@ -2300,7 +2300,11 @@ function uniqueTranscripts(found) {
 // reads them one file at a time to bound its memory.
 function listTranscriptFiles(options = {}) {
   const found = [];
-  for (const root of normalizeRootEntries(options)) findJsonlFiles(root.path, root.source, found, [], []);
+  const failures = [], missing = [];
+  for (const root of normalizeRootEntries(options)) findJsonlFiles(root.path, root.source, found, failures, missing);
+  if (options.requireComplete && (failures.length || missing.length)) {
+    throw new Error('Transcript inventory is incomplete: ' + (failures[0]?.error || `missing history root ${missing[0].path}`));
+  }
   return uniqueTranscripts(found);
 }
 

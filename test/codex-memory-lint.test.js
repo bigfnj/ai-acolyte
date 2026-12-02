@@ -80,7 +80,9 @@ test('Codex lint watches the selected home before memory exists and refreshes wh
   assert.equal(h.watchers[0].pattern.base, h.codexHome);
   assert.equal(h.watchers[0].pattern.pattern, 'memories{,/**}');
   assert.equal(h.watchers[1].pattern.base, path.dirname(h.codexHome));
-  assert.deepEqual(h.reads, [{ codexHome: h.codexHome }]);
+  assert.equal(h.reads.length, 1);
+  assert.equal(h.reads[0].codexHome, h.codexHome);
+  assert.equal(Number.isSafeInteger(h.reads[0].generation), true);
   const summary = h.write('memory_summary.md', 'invalid schema\n');
   h.watchers[0].fire('create', h.memoryRoot);
   h.watchers[0].fire('create', summary);
@@ -278,6 +280,24 @@ test('a selected file event invalidates in-flight results before the debounce ex
   h.lint.readMemory = async () => h.descriptor();
   await h.tick();
   assert.equal(h.reports.length, 1);
+});
+
+test('a selected file event gives its trailing read a new generation while the predecessor is unresolved', async (t) => {
+  const first = deferred(), second = deferred();
+  let calls = 0;
+  const h = harness(t, { readMemory: () => (++calls === 1 ? first.promise : second.promise) });
+  h.lint.activate(); await flush();
+  h.watchers[0].fire('change', path.join(h.memoryRoot, 'MEMORY.md'));
+  await h.tick();
+  assert.equal(h.reads.length, 2, 'the post-edit read begins without waiting for stale I/O');
+  assert.notEqual(h.reads[0].generation, h.reads[1].generation,
+    'the shared reader can distinguish pre-edit and post-edit work');
+  const current = h.descriptor();
+  second.resolve(current); await flush();
+  first.resolve(h.descriptor([{ path: current.files[0].path, code: 'stale', severity: 'warning', message: 'Pre-edit data' }]));
+  await flush();
+  assert.deepEqual(h.reports, [current]);
+  assert.equal(h.entries.size, 0);
 });
 
 test('reconfiguring Codex home rejects old in-flight profile results and watches the new home', async (t) => {

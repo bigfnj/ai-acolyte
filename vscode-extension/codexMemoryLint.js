@@ -132,7 +132,7 @@ class CodexMemoryLint {
     }
     let report;
     try {
-      report = await this.readMemory({ codexHome });
+      report = await this.readMemory({ codexHome, generation });
       if (!report || typeof report !== 'object' || !Array.isArray(report.files) || !Array.isArray(report.diagnostics)) {
         throw new Error('Worker returned an invalid native-memory descriptor');
       }

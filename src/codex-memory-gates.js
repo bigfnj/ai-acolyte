@@ -221,11 +221,31 @@ function targets(options, body = '') {
 
 const targetSignature = selection => selection.candidates.map(({ before }) => ({ path: before.path, exists: before.exists, hash: before.hash }));
 
-function inspectNativeCodexGates(options = {}) {
-  const location = coordinates(options), memory = readCodexMemory(options);
+function inspectNativeCodexGates(options = {}, memorySnapshot) {
+  const location = coordinates(options);
+  // A passive extension refresh already reads this exact native-memory corpus
+  // for editor diagnostics. Reuse that immutable report when it is supplied,
+  // but never for a write: setNativeCodexGates deliberately calls this function
+  // without a snapshot before and under its instruction locks, so all source and
+  // target race checks below remain fresh.
+  const memory = memorySnapshot === undefined ? readCodexMemory(options) : memorySnapshot;
+  if (!memory || typeof memory !== 'object' || !Array.isArray(memory.files)
+      || !Array.isArray(memory.chunks) || !Array.isArray(memory.diagnostics)) {
+    throw new Error('Native Codex gate inspection received an invalid memory snapshot.');
+  }
+  if (canonical(memory.root || '') !== canonical(path.join(location.codexHome, 'memories'))) {
+    throw new Error('Native Codex gate inspection received a snapshot from a different Codex profile.');
+  }
   const diagnostics = [...memory.diagnostics], gates = [];
+  const chunksByPath = new Map();
+  for (const chunk of memory.chunks) {
+    if (!chunk || typeof chunk.path !== 'string') continue;
+    if (!chunksByPath.has(chunk.path)) chunksByPath.set(chunk.path, []);
+    chunksByPath.get(chunk.path).push(chunk);
+  }
+  for (const pieces of chunksByPath.values()) pieces.sort((a, b) => a.startOffset - b.startOffset);
   for (const file of memory.files.filter(file => file.readable)) {
-    const pieces = memory.chunks.filter(chunk => chunk.path === file.path).sort((a, b) => a.startOffset - b.startOffset);
+    const pieces = chunksByPath.get(file.path) || [];
     const text = pieces.map(chunk => chunk.text).join('');
     if (sha(Buffer.from(text)) !== file.sha256) {
       diagnostics.push({ code: 'incomplete-source', severity: 'error', path: file.path, relativePath: file.relativePath,
@@ -353,13 +373,16 @@ function refreshNativeCodexGates(options = {}) {
   if (status.target?.error) throw new Error(status.target.error);
   if (!status.target.on && status.target.shadowedPaths.length === 0) {
     return { changed: false, on: false, path: status.target.path, compiledPath: status.compiledPath,
-      count: status.count, skipped: true, reason: 'Native Codex gates are not installed; review Install to opt in.' };
+      count: status.count, skipped: true, reason: 'Native Codex gates are not installed; review Install to opt in.', status };
   }
   if (!status.complete) throw new Error(`Installed native Codex gates were retained: the source compilation is ${status.compilationState}.`);
   // An existing owned marker is the opt-in. A complete zero result retains an
   // empty marker, so new deliberate annotations can repopulate it. Remove deletes
   // both candidate markers and cancels refresh regardless of compiled-cache text.
-  return setNativeCodexGates(true, { fingerprint: status.fingerprint, [AUTOMATIC]: true }, options);
+  const result = setNativeCodexGates(true, { fingerprint: status.fingerprint, [AUTOMATIC]: true }, options);
+  // The UI needs the post-write status. Return it from this worker instead of
+  // making the host start a second worker that re-reads the same corpus.
+  return { ...result, status: inspectNativeCodexGates(options) };
 }
 
 module.exports = { inspectNativeCodexGates, setNativeCodexGates, refreshNativeCodexGates };

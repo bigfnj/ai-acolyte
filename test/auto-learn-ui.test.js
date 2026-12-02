@@ -29,7 +29,11 @@ test('the review count matches what the picker will actually show', () => {
     { key: 'fd\0-e',      claudePermission: 'Bash(fd *)',         disposition: 'observe', meetsThreshold: false },
   ];
 
-  const result = reviewableCandidates(candidates, {}, ['claude'], settings);
+  let coverageChecks = 0;
+  const result = reviewableCandidates(candidates, {}, ['claude'], {
+    get permissions() { coverageChecks++; return settings.permissions; },
+  });
+  assert.equal(coverageChecks, 3, 'each ready Claude candidate gets one coverage decision');
   assert.equal(result.candidates.length, 1, 'only the uncovered candidate is offered');
   assert.equal(result.candidates[0].claudePermission, 'Bash(tokei *)');
   assert.equal(result.covered.length, 2, 'covered candidates are reported, not silently dropped');

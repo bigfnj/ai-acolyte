@@ -46,10 +46,11 @@ const { codexRecallIndexCount } = require('./src/codex-recall');
 const { describeConsolidation } = require('./src/codex-consolidation');
 const { CodexMemoryLint } = require('./codexMemoryLint');
 const { createCodexMemoryGatesUi } = require('./codexMemoryGatesUi');
+const { createCodexMemorySnapshotReader } = require('./codexMemorySnapshot');
 const { createPermissionActions } = require('./permissionActions');
 const { readCodexPermissionSummary, deadShellApprovals, overBroadShellGrants } = require('./src/permission-summary');
 const {
-  summarizeRuleUsage, countOffThread: countRuleUsageOffThread, ruleUsagePath, allowFingerprint, usesOf,
+  summarizeRuleUsage, countOffThread: countRuleUsageOffThread, ruleUsagePath, freshRuleUsage, allowFingerprint, usesOf,
 } = require('./src/rule-usage');
 const { discoverSessions, sessionsSignature } = require('./src/agent-sessions');
 const { drainLocalSettings, localSettingsPath, LOCAL_RELATIVE } = require('./src/local-settings');
@@ -142,6 +143,7 @@ let threadsBlockedSaid = false;
 let recallRebuildAt = 0;    // timestamp of the last auto-rebuild (cooldown gate)
 let autoLearnBounce = null;  // debounce for Claude/Codex transcript writes
 let autoLearnTimer = null;   // periodic reconciliation timer
+let autoLearnDebounceMs = null; // null while background scans are disabled
 let autoLearnBusy = false;
 // The scan holding that latch, as a promise of its outcome ({ result } or { error }; it
 // never rejects). Set and cleared beside the latch. Review and Apply safe WAIT on it: a
@@ -159,6 +161,11 @@ let policyBounce = null;        // debounce for policy-signal / settings-change 
 let localDrainBounce = null;    // debounce for settings.local.json writes
 let localDrainRetries = 0;      // consecutive deferrals while settings.json was unreadable
 let dashboardBounce = null;     // debounce for dashboard pushes (see refresh())
+// The Claude memory report used only to draw the dashboard. Write-time decisions keep
+// calling memoryReport()/memoryStoreDir() directly; this cache must never decide what
+// gets compiled, installed or written.
+let dashboardMemoryReportCache = null; // { at, value }; invalidated by corpus/config events
+let dashboardMemoryReportDirty = true;
 
 // ── deactivation ──────────────────────────────────────────────────────────────
 // Set by deactivate(), cleared by activate(). Clearing a timer stops a spawn
@@ -178,6 +185,10 @@ let codexMemoryReport = null;
 // The git ownership check's answers, as the worker last returned them, handed back on
 // the next read so the check runs once per failed consolidation (src/codex-consolidation.js).
 let codexConsolidationProbes = null;
+// The lint, the native-gate passive reconcile and Inspect all ask for the same
+// read-only native-memory snapshot. The activation-local reader coalesces only
+// compatible generations; gate writes always use their own fresh worker.
+let codexMemorySnapshotReader = null;
 let codexMemoryGatesUi = null;
 let codexFeatureUi = null;
 let claudeMemoryUi = null;
@@ -1186,7 +1197,7 @@ function autoSyncRecallIfStale() {
     // Best-effort, but never silent. Three reachable throwers sit inside this try --
     // memoryReport(), recallStatus() and cfg() -- and recording nothing meant the recall
     // index could stop syncing for the life of the window with no trace anywhere.
-    // It also recurs: the startup timer (extension.js:3365#recallSyncTimer) is one-shot, but
+    // It also recurs: the startup timer (extension.js:3399#recallSyncTimer) is one-shot, but
     // memBounce re-enters here on every MEMORY.md write, so a deterministic throw fires again
     // on every trigger and a broken run logged identically to a working one.
     console.error('ai-acolyte: auto recall sync could not run —', err);
@@ -1574,7 +1585,7 @@ function runAutoLearnWorker(operation, ...args) {
 // manager now refuses to carry two names for one function and a test says so.
 //
 // The `?.` and the {} are NOT the same thing and stay: getAutoLearnManager() is nulled
-// for the whole of deactivate() (extension.js:7115#autoLearnManager), so a refresh
+// for the whole of deactivate() (extension.js:7230#autoLearnManager), so a refresh
 // racing a teardown really can arrive here with nothing.
 function managerStatus(manager) {
   return typeof manager?.status === 'function' ? manager.status() : {};
@@ -1589,13 +1600,13 @@ function managerCandidates(manager, options) {
   return Array.isArray(value) ? value : (Array.isArray(value?.candidates) ? value.candidates : []);
 }
 
-function countAutoLearnCandidates(candidates, status = {}, requiredTargets = ['claude'], mode = 'recommend', settings = null) {
+function countAutoLearnCandidates(candidates, status = {}, requiredTargets = ['claude'], mode = 'recommend', settings = null, reviewed = null) {
   const pending = candidates.filter((candidate) =>
     !isCandidateComplete(candidate, status, requiredTargets));
   if (mode === 'observe') {
     return { total: candidates.length, safe: 0, review: 0, covered: 0, observe: pending.length, applied: candidates.length - pending.length };
   }
-  const reviewable = reviewableCandidates(candidates, status, requiredTargets, settings);
+  const reviewable = reviewed ?? reviewableCandidates(candidates, status, requiredTargets, settings);
   return {
     total: candidates.length,
     // The auto-safe part of what Review SHOWS, not of every pending family
@@ -1620,17 +1631,12 @@ function autoLearnStateStamp(manager) {
   } catch { return 'absent'; }
 }
 
-// One overview() call, which answers status and candidates from a single state
-// read. There was a second leg here for a manager WITHOUT overview(), building
-// the pair from status() and listCandidates(). It could not run: the manager is
-// always createAutoLearnManager()'s, whose export list carries overview, and no
-// harness in test/ replaces the manager module. Removed 2026-10-14 (finding 9).
-// A manager that somehow lacked it now throws, which autoLearnCardData already
-// catches and reports on the card, rather than quietly reading state twice.
-function autoLearnEvidence(cfg) {
+// A manual action takes a fresh overview of status and candidates in one state
+// read. A subsequent dashboard render can share it while the stamp still matches.
+function autoLearnEvidence(fresh = false) {
   const manager = getAutoLearnManager();
   const key = `${autoLearnManagerKey}|${autoLearnStateStamp(manager)}`;
-  if (autoLearnCardCache?.key === key) return autoLearnCardCache.data;
+  if (!fresh && autoLearnCardCache?.key === key) return autoLearnCardCache.data;
   const view = manager.overview();
   const data = {
     status: view?.status || {},
@@ -1715,7 +1721,7 @@ function autoLearnCardData() {
   let status = {};
   let candidates = [];
   try {
-    ({ status, candidates } = autoLearnEvidence(cfg));
+    ({ status, candidates } = autoLearnEvidence());
   } catch (error) {
     autoLearnLastError = error.message;
   }
@@ -1783,7 +1789,10 @@ async function runAutoLearnScan(manual = false, userInitiated = false) {
   let settle;
   const inFlight = new Promise((resolve) => { settle = resolve; });
   autoLearnScanInFlight = inFlight;
-  dashboard?.refresh();
+  // Only the busy affordance changed. A full refresh here re-read every passive
+  // dashboard source before a potentially long worker scan; completion below still
+  // performs a full refresh because candidates, policy and history state may change.
+  dashboard?.refreshAutoLearnBusy();
   if (manual) vscode.window.setStatusBarMessage('$(sync~spin) Auto Learn: scanning Claude + Codex history…', 4000);
   await new Promise((resolve) => setTimeout(resolve, 0));
   try {
@@ -1791,15 +1800,12 @@ async function runAutoLearnScan(manual = false, userInitiated = false) {
     autoLearnFailureCount = 0;
     autoLearnNextRetryAt = 0;
     logScanTrouble(result);
-    const manager = getAutoLearnManager();
-    const status = managerStatus(manager);
-    const counts = countAutoLearnCandidates(
-      managerCandidates(manager), status, cfg.codexRulesPath ? ['claude', 'codex'] : ['claude'], cfg.mode,
-      readSettings(),
-    );
     const summary = applicationSummary(result);
     const applied = summary.appliedCount;
     if (manual) {
+      const { candidates, status } = autoLearnEvidence(true);
+      const counts = countAutoLearnCandidates(candidates, status,
+        cfg.codexRulesPath ? ['claude', 'codex'] : ['claude'], cfg.mode, readSettings());
       let message = `Auto Learn: ${counts.safe} safe, ${counts.review} review, ${counts.observe} still observing`;
       if (applied && summary.changedTargets.length) {
         message += `; auto-applied ${applied} in ${policyTargetLabel(summary.changedTargets)}`;
@@ -1831,12 +1837,12 @@ async function runAutoLearnScan(manual = false, userInitiated = false) {
     return null;
   } finally {
     // Only if this scan still owns the latch. deactivate() guards its own clear the
-    // same way (extension.js:7148#autoLearnBusy) and that guard was UNFALSIFIABLE until
+    // same way (extension.js:7276#autoLearnBusy) and that guard was UNFALSIFIABLE until
     // this one existed — deleting it left the suite green, because this line cleared the
     // latch for it on every path. Both halves are needed and the pair is one rule.
     //
     // The hole: two scans really can overlap, because activate() releases the latch
-    // unconditionally so that a wedged predecessor cannot strand it (extension.js:3092#autoLearnBusy).
+    // unconditionally so that a wedged predecessor cannot strand it (extension.js:3125#autoLearnBusy).
     // One boolean cannot track two, so whichever settles FIRST used to clear it, and a
     // predecessor settling after a re-activate opened "already running" for a scan
     // that was still running. A second worker was then dispatched against it.
@@ -1948,15 +1954,14 @@ async function reviewAutoLearnCandidates() {
   const notifyScanApplication = () => {
     if (scanApplication) vscode.window.showInformationMessage(scanApplication);
   };
-  const manager = getAutoLearnManager();
-  const status = managerStatus(manager);
+  const { status, candidates: allCandidates } = autoLearnEvidence(true);
   const requiredTargets = cfg.codexRulesPath ? ['claude', 'codex'] : ['claude'];
   const settingsNow = readSettings();
-  const allCandidates = managerCandidates(manager);
   const removalNote = codexRemovalNote(allCandidates);
-  const { covered, candidates } = reviewableCandidates(
+  const reviewed = reviewableCandidates(
     allCandidates, status, requiredTargets, settingsNow,
   );
+  const { covered, candidates } = reviewed;
   const coveredNote = covered.length
     ? ` (${covered.length} already covered by existing allow rules — hidden)`
     : '';
@@ -1980,7 +1985,7 @@ async function reviewAutoLearnCandidates() {
     // easy to miss and is not shown at all under Do Not Disturb, so the button read as
     // dead. It is now the single report for this outcome, the review scan's own
     // application included, rather than that application replacing it.
-    const counts = countAutoLearnCandidates(allCandidates, status, requiredTargets, cfg.mode, settingsNow);
+    const counts = countAutoLearnCandidates(allCandidates, status, requiredTargets, cfg.mode, settingsNow, reviewed);
     const families = (count, singular, plural) =>
       `${count} command ${count === 1 ? `family ${singular}` : `families ${plural}`}`;
     const them = covered.length === 1 ? 'it' : 'them';
@@ -2321,10 +2326,7 @@ function readRuleUsage() {
 }
 
 function ruleUsageDue(allow, saved, now) {
-  if (!saved || typeof saved !== 'object') return true;
-  const at = Date.parse(saved.computedAt);
-  if (!Number.isFinite(at) || now - at > RULE_USAGE_MAX_AGE_MS) return true;
-  return saved.allowFingerprint !== allowFingerprint(allow);
+  return !freshRuleUsage(saved, allowFingerprint(allow), { now, maxAgeMs: RULE_USAGE_MAX_AGE_MS });
 }
 
 // The timer's look: the live list, read whole, or no look at all. Counting against a list that
@@ -2352,14 +2354,17 @@ function countRuleUsage({ allow = [], force = false } = {}) {
   if (ruleUsageThread || deactivated) return false;
   const now = Date.now();
   if (!force && (now - ruleUsageStartedAt < RULE_USAGE_MIN_GAP_MS || !ruleUsageDue(allow, readRuleUsage(), now))) return false;
-  ruleUsageStartedAt = now;
   const generation = activationGeneration;
-  const thread = countRuleUsageOffThread({ home: os.homedir(), settingsPath: SETTINGS, projectsDir: PROJECTS_DIR });
+  const thread = countRuleUsageOffThread({
+    home: os.homedir(), settingsPath: SETTINGS, projectsDir: PROJECTS_DIR,
+    resultPath: RULE_USAGE_FILE, force, maxAgeMs: RULE_USAGE_MAX_AGE_MS,
+  });
+  if (!thread.started) return false;
+  ruleUsageStartedAt = now;
   ruleUsageThread = thread;
-  thread.promise.then((result) => {
+  thread.promise.then(() => {
     if (deactivated || generation !== activationGeneration) return;
-    fs.mkdirSync(path.dirname(RULE_USAGE_FILE), { recursive: true });
-    writeFileAtomicSync(RULE_USAGE_FILE, JSON.stringify(result) + '\n');
+    ruleUsageMemo = null;
     ruleUsageError = null;
   }).catch((error) => {
     if (generation === activationGeneration) ruleUsageError = String(error?.message || error).slice(0, 200);
@@ -2385,6 +2390,14 @@ let agentSessionsLooking = false;
 let agentSessionsTimer = null;
 const agentSessionsCache = new Map();
 
+function agentSessionsCardData() {
+  return {
+    sessions: agentSessions.sessions,
+    lookedAt: agentSessions.at || null,
+    error: agentSessions.error,
+  };
+}
+
 function lookForAgentSessions({ tick = false } = {}) {
   if (agentSessionsLooking || deactivated) return;
   agentSessionsLooking = true;
@@ -2395,7 +2408,10 @@ function lookForAgentSessions({ tick = false } = {}) {
       const signature = sessionsSignature(sessions);
       const changed = signature !== agentSessions.signature;
       agentSessions = { at: Date.now(), signature, sessions, error: null };
-      if (changed || (tick && sessions.length)) dashboard?.refresh();
+      // Session discovery changes only this card. In particular, the minute tick exists
+      // to redraw "N min ago" while a session is active; rebuilding every other card for
+      // that clock tick re-read the whole Claude memory corpus for no new information.
+      if (changed || (tick && sessions.length)) dashboard?.refreshSessions();
     })
     .catch((error) => {
       if (generation === activationGeneration) agentSessions = { ...agentSessions, at: Date.now(), error: String(error?.message || error).slice(0, 200) };
@@ -2736,10 +2752,9 @@ async function explainAutoLearnPrompt() {
 // backoff to its 60-minute ceiling — so a same-realm re-activate inherits a
 // silently dead Auto Learn.
 function scheduleAutoLearn(delay) {
-  if (deactivated) return;
-  if (delay == null) delay = autoLearnConfig().debounceSeconds * 1000;
+  if (deactivated || autoLearnDebounceMs == null) return;
   clearTimeout(autoLearnBounce);
-  autoLearnBounce = setTimeout(() => runAutoLearnScan(false), delay);
+  autoLearnBounce = setTimeout(() => runAutoLearnScan(false), delay ?? autoLearnDebounceMs);
 }
 
 function resetAutoLearnTimer() {
@@ -2748,7 +2763,13 @@ function resetAutoLearnTimer() {
   if (deactivated) return;
   clearInterval(autoLearnTimer);
   const cfg = autoLearnConfig();
-  if (!cfg.enabled) return;
+  autoLearnDebounceMs = cfg.enabled ? cfg.debounceSeconds * 1000 : null;
+  if (!cfg.enabled) {
+    clearTimeout(autoLearnBounce);
+    autoLearnBounce = null;
+    autoLearnTimer = null;
+    return;
+  }
   autoLearnTimer = setInterval(() => runAutoLearnScan(false), cfg.intervalMinutes * 60 * 1000);
 }
 
@@ -2854,6 +2875,7 @@ function registerLocalWatchers(context) {
         // stayed exactly as activate() left it — no gauge and no diagnostics on
         // a false -> true flip, and a stale gauge on true -> false. The card
         // then asserted a feature was on when it was off.
+        invalidateDashboardMemoryReport();
         memoryLint?.reconfigure();
         codexMemoryLint?.reconfigure();
         dashboard?.refresh();
@@ -3070,6 +3092,17 @@ function activate(context) {
   // released here or the second activation is muted for its whole lifetime.
   deactivated = false;
   activationGeneration += 1;
+  codexMemorySnapshotReader?.dispose();
+  const snapshotActivation = activationGeneration;
+  const nativeSnapshots = createCodexMemorySnapshotReader({
+    read: (request) => runAutoLearnWorker('codexMemory', request),
+    getProbes: () => codexConsolidationProbes,
+    updateProbes: (probes) => { codexConsolidationProbes = probes; },
+    isCurrent: () => !deactivated && activationGeneration === snapshotActivation
+      && codexMemorySnapshotReader === nativeSnapshots,
+  });
+  codexMemorySnapshotReader = nativeSnapshots;
+  resetDashboardMemoryReportCache();
   // A re-activate logs to a fresh channel, so current trouble is not "seen" yet.
   lastScanTroubleLog = '';
   threadsBlockedSaid = false;
@@ -3267,6 +3300,7 @@ function activate(context) {
   codexMemoryGatesUi = createCodexMemoryGatesUi(vscode, {
     codexHome: CODEX_HOME_DIR,
     run: (operation, request) => runAutoLearnWorker(operation, request),
+    readSnapshot: (request) => readCodexMemoryReport(request),
     refresh: () => { if (!deactivated) dashboard?.refresh(); },
   });
   context.subscriptions.push(codexMemoryGatesUi,
@@ -3281,22 +3315,22 @@ function activate(context) {
     vscode.commands.registerCommand('permission-wildcarding.reviewCodexMcp', () => codexFeatures.reviewMcp()),
     vscode.commands.registerCommand('permission-wildcarding.importCodexRules', () => codexFeatures.reviewRules('project-import'))
   );
-  // The native memory report, with the consolidation job's status on it, for the lint and
-  // for Inspect. The worker's git ownership check is cached here, on the host, and handed
-  // back on every read: the worker is a fresh thread each time and keeps nothing.
-  async function readCodexMemoryReport() {
-    const report = await runAutoLearnWorker('codexMemory', { probes: codexConsolidationProbes });
-    if (!deactivated && report?.consolidation?.probes) codexConsolidationProbes = report.consolidation.probes;
-    return report;
+  // One native-memory report for the lint, passive native-gate status and
+  // Inspect. The reader preserves the selected profile request, separates lint
+  // generations and gives target changes a non-shareable successor read.
+  function readCodexMemoryReport(request) {
+    return nativeSnapshots.read(request);
   }
   try {
     const nativeLint = new CodexMemoryLint(vscode, {
       codexHome: CODEX_HOME_DIR,
-      readMemory: () => readCodexMemoryReport(),
+      readMemory: (request) => readCodexMemoryReport(request),
       enabled: () => memoryConf().enabled !== false,
       onRefresh: (report) => {
         if (deactivated || codexMemoryLint !== nativeLint) return;
         codexMemoryReport = report;
+        if (report?.nativeGates) void codexMemoryGatesUi?.reconcile?.(report.nativeGates);
+        else void codexMemoryGatesUi?.reconcile?.();
         dashboard?.refresh();
       },
     });
@@ -3386,7 +3420,13 @@ function activate(context) {
     // the subscriber before the initial build is harmless -- the build below is
     // unconditional -- and keeping it inside this try means a linter that failed to
     // activate cannot take the initial build down with it.
-    context.subscriptions.push(memoryLint.onReconcile(() => reconcileMemoryWatchers()));
+    context.subscriptions.push(memoryLint.onReconcile(() => {
+      // This unconditional five-minute reconcile is also the bounded backstop for a
+      // filesystem event a watcher missed. Ordinary unrelated dashboard renders reuse
+      // the report; a reconcile makes the next one prove the corpus again.
+      invalidateDashboardMemoryReport();
+      reconcileMemoryWatchers();
+    }));
   } catch (err) {
     console.error('ai-acolyte: memory lint failed to activate —', err);
   }
@@ -3449,6 +3489,7 @@ function memoryStoreDirs() {
 // the editor still fires this). Best-effort — the card also refreshes on panel visibility
 // and after a rebuild, so a watcher failure is non-fatal.
 function memoryCardBump() {
+  invalidateDashboardMemoryReport();
   clearTimeout(memBounce);
   memBounce = setTimeout(() => { dashboard?.refresh(); autoSyncRecallIfStale(); }, 350);
 }
@@ -3488,6 +3529,7 @@ function gatesCorpusBump(uri) {
 // skip a gate edit this host made (its `status:` may have changed too), and they DO react to
 // MEMORY.md, whose health is their INDEX line. One throwing never starves the other.
 function memoryCorpusChanged(uri) {
+  invalidateDashboardMemoryReport();
   try { gatesCorpusBump(uri); } catch (err) { console.error('ai-acolyte: gate recompile not scheduled —', err); }
   try { threadsCorpusBump(uri); } catch (err) { console.error('ai-acolyte: open threads recompile not scheduled —', err); }
 }
@@ -5392,6 +5434,34 @@ async function choosePermissionAgent(title, claude, codex) {
 // other bounces in this file are 200ms–2s because they debounce *work*; this one
 // debounces a render, so it is sized to the burst and nothing more.
 const DASHBOARD_BOUNCE_MS = 60;
+// A missed filesystem event must not make the passive card stale for the life of
+// the window. MemoryLint's five-minute reconcile invalidates this explicitly; the
+// age check is a second bounded fallback for hosts that delay that callback.
+const DASHBOARD_MEMORY_REPORT_MAX_AGE_MS = 5 * 60 * 1000;
+
+function invalidateDashboardMemoryReport() {
+  dashboardMemoryReportDirty = true;
+}
+
+function resetDashboardMemoryReportCache() {
+  dashboardMemoryReportCache = null;
+  dashboardMemoryReportDirty = true;
+}
+
+function passiveDashboardMemoryReport() {
+  const now = Date.now();
+  const age = dashboardMemoryReportCache ? now - dashboardMemoryReportCache.at : Infinity;
+  if (!dashboardMemoryReportDirty && dashboardMemoryReportCache && age >= 0 &&
+      age < DASHBOARD_MEMORY_REPORT_MAX_AGE_MS) {
+    return dashboardMemoryReportCache.value;
+  }
+  // A failed read is not cached. The caller keeps the card unavailable for this
+  // render, and the next render retries, so a transient write/read race recovers.
+  const value = memoryReport();
+  dashboardMemoryReportCache = { at: now, value };
+  dashboardMemoryReportDirty = false;
+  return value;
+}
 
 class WildcardingViewProvider {
   static viewId = 'permissionWildcarding.dashboard';
@@ -5489,6 +5559,29 @@ class WildcardingViewProvider {
     if (!this.view) return;
     clearTimeout(dashboardBounce);
     dashboardBounce = setTimeout(() => this._push(), DASHBOARD_BOUNCE_MS);
+  }
+
+  // Update only the card whose state changed. This is intentionally not debounced
+  // with refresh(): an active-session minute tick is already rate-limited, and a
+  // full push would synchronously rebuild every unrelated dashboard card.
+  refreshSessions() {
+    if (deactivated || !this.view || this.view.visible === false) return;
+    try {
+      Promise.resolve(this.view.webview.postMessage(
+        { type: 'sessions', agentSessions: agentSessionsCardData() }
+      )).catch(() => {});
+    } catch { /* a disposed webview must not break session discovery */ }
+  }
+
+  // Scan start changes only the in-progress affordance. Completion takes the full
+  // refresh path because the worker may have changed candidates and policy files.
+  refreshAutoLearnBusy(busy = autoLearnBusy) {
+    if (deactivated || !this.view || this.view.visible === false) return;
+    try {
+      Promise.resolve(this.view.webview.postMessage(
+        { type: 'autoLearnBusy', busy: busy === true }
+      )).catch(() => {});
+    } catch { /* scan start must reach its worker even if the view was just disposed */ }
   }
 
   // Push current state to the webview.
@@ -5595,7 +5688,7 @@ class WildcardingViewProvider {
     // The Agent sessions card: the last look's list, and a new look when that one is stale. The
     // look is async and pushes again only if the list changed (lookForAgentSessions).
     if (Date.now() - agentSessions.at > AGENT_SESSIONS_STALE_MS) lookForAgentSessions();
-    const sessionsCard = { sessions: agentSessions.sessions, lookedAt: agentSessions.at || null, error: agentSessions.error };
+    const sessionsCard = agentSessionsCardData();
     // A count, not the list. The payload used to carry `wildcards`, every wildcard
     // entry sorted, on every push, and the webview never read it: the only reader
     // is the Claude total's hover title, which wants this number. `pendingWildcard`
@@ -5623,7 +5716,7 @@ class WildcardingViewProvider {
     let memory;
     // settingsState is read at the top of this function, off the same
     // readSettingsState() call that supplies `settings`. See the note there.
-    try { memory = memoryReport(); }
+    try { memory = passiveDashboardMemoryReport(); }
     catch { memory = { conf: {}, dir: null, report: null }; }
     this.view.webview.postMessage({
       type: 'data',
@@ -6118,8 +6211,8 @@ class WildcardingViewProvider {
     const a = d.autoLearn || {};
     const counts = a.counts || {};
     // Off is a choice, not trouble, so no tint; the phrase names the card's button that undoes it.
-    if (!a.enabled) setState('stAutoLearn', 'disabled · Turn on');
-    else if (a.busy) setState('stAutoLearn', 'scanning…');
+    if (a.busy) setState('stAutoLearn', 'scanning…');
+    else if (!a.enabled) setState('stAutoLearn', 'disabled · Turn on');
     else if (a.error) setState('stAutoLearn', 'error', 'hot');
     else {
       // BOTH, not one or the other. Trouble used to sit ABOVE the counts in this
@@ -6408,6 +6501,9 @@ class WildcardingViewProvider {
     $('alreview').textContent = counts.review || 0;
     $('alobserve').textContent = counts.observe || 0;
     $('alUndo').disabled = !a.canUndo || !!a.busy;
+    $('alScan').title = alMode === 'auto-safe'
+      ? 'Scan history now and apply eligible rules in auto-safe mode.'
+      : alMode === 'observe' ? 'Scan history now and record observations.' : 'Scan history now and prepare candidates for review.';
     for (const id of ['alScan', 'alWhy']) $(id).disabled = !!a.busy;
     $('alReview').disabled = !active || !!a.busy || a.mode === 'observe';
     $('alReview').textContent = (counts.review > 0) ? 'Review (' + counts.review + ')' : 'Review';
@@ -6436,6 +6532,19 @@ class WildcardingViewProvider {
       health.textContent = '✓ last scan read ' + s.files + ' file' + (s.files === 1 ? '' : 's')
         + ' cleanly' + (s.pruned ? ' · ' + s.pruned + ' pruned' : '') + catchUp(s) + notRead(s);
     }
+  }
+
+  // Scan start is a scoped update. It can safely make controls stricter without
+  // re-reading candidate state; scan completion always brings a full render that
+  // restores the exact enabled states from fresh data.
+  function renderAutoLearnBusy(busy) {
+    if (!busy) return;
+    setState('stAutoLearn', 'scanning…');
+    const sub = $('alsub');
+    if (!sub.textContent.startsWith('scanning…')) {
+      sub.textContent = 'scanning…' + (sub.textContent ? ' · ' + sub.textContent : '');
+    }
+    for (const id of ['alUndo', 'alScan', 'alWhy', 'alReview']) $(id).disabled = true;
   }
 
   // Compressed Codex transcripts the scan did not read, and why. Beside the
@@ -7014,7 +7123,11 @@ class WildcardingViewProvider {
   $('guidanceBtn').addEventListener('click', () => vscode.postMessage({ type: 'toggleGuidance' }));
   $('gatesBtn').addEventListener('click', () => vscode.postMessage({ type: 'toggleGates' }));
   $('manageGatesBtn').addEventListener('click', () => vscode.postMessage({ type: 'manageGates' }));
-  window.addEventListener('message', (e) => { if (e.data?.type === 'data') render(e.data); });
+  window.addEventListener('message', (e) => {
+    if (e.data?.type === 'data') render(e.data);
+    else if (e.data?.type === 'sessions') renderSessions(e.data.agentSessions);
+    else if (e.data?.type === 'autoLearnBusy') renderAutoLearnBusy(e.data.busy);
+  });
   applyRows();
   vscode.postMessage({ type: 'refresh' });
 </script>
@@ -7037,6 +7150,8 @@ async function deactivate() {
   codexMemoryGatesUi = null;
   codexMemoryLint = null;
   codexMemoryReport = null;
+  codexMemorySnapshotReader?.dispose();
+  codexMemorySnapshotReader = null;
   codexConsolidationProbes = null;
   clearTimeout(debounceTimer);
   clearTimeout(policyBounce);
@@ -7115,6 +7230,7 @@ async function deactivate() {
   autoLearnManager = null;
   autoLearnManagerKey = null;
   autoLearnCardCache = null;
+  resetDashboardMemoryReportCache();
   // The gates panel too. A change still in flight finds `deactivated` set at its next step and
   // stops there, so a torn-down host never compiles or writes an instruction file.
   closeGatesPanel();
@@ -7128,7 +7244,19 @@ async function deactivate() {
   const drained = autoLearnWorkerRunner ? autoLearnWorkerRunner.deactivate() : null;
   // The tree kills started above. Bounded: taskkill has its own 5 s ceiling, and a
   // teardown must not wait longer than that on a process that refuses to die.
-  await Promise.race([reaped, new Promise((resolve) => setTimeout(resolve, 6000).unref?.())]);
+  // Keep the deadline handle and clear it when reaping wins. The old one-line
+  // Promise.race orphaned a live six-second timer on every ordinary teardown;
+  // unref kept the process from waiting for it, but the callback and closure still
+  // survived after this activation had been disposed.
+  let reapDeadline = null;
+  try {
+    await Promise.race([reaped, new Promise((resolve) => {
+      reapDeadline = setTimeout(resolve, 6000);
+      if (typeof reapDeadline?.unref === 'function') reapDeadline.unref();
+    })]);
+  } finally {
+    clearTimeout(reapDeadline);
+  }
   if (drained) await drained;
   // This one DOES have to come after the drain, so nothing shortens it.
   // `deactivating` inside the runner is sticky and its public API has no reset,

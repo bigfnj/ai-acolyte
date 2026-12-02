@@ -83,6 +83,23 @@ const ANCHORED_FLOOR = 193;
 function fixtureRepo(t, files) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'line-refs-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  // An elevated Windows shell can create this directory with the Administrators
+  // group as its owner. Tell Git in this test process about its exact fixture,
+  // including the Git children the checker itself starts.
+  const index = Number(process.env.GIT_CONFIG_COUNT || 0);
+  const fixtureConfig = {
+    GIT_CONFIG_COUNT: String(index + 1),
+    [`GIT_CONFIG_KEY_${index}`]: 'safe.directory',
+    [`GIT_CONFIG_VALUE_${index}`]: fs.realpathSync.native(root).replace(/\\/g, '/'),
+  };
+  const previous = Object.fromEntries(Object.keys(fixtureConfig).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, fixtureConfig);
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
   for (const [rel, text] of Object.entries(files)) {
     const abs = path.join(root, rel);
     fs.mkdirSync(path.dirname(abs), { recursive: true });

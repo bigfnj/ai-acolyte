@@ -65,7 +65,7 @@ function settle(ms = 140) {
 }
 
 // Copied from test/policy-backup.test.js rather than shared. That is a standing
-// decision in this suite (test/extension-activation.test.js:510#sharing: "Kept as its
+// decision in this suite (test/extension-activation.test.js:520#sharing: "Kept as its
 // own mock rather than sharing the one above… duplicating a mock is far cheaper
 // than breaking the activation test that already works"), and this file needs two
 // things that one does not: the provider instance, and a count of how many times
@@ -110,6 +110,10 @@ function harness(tempHome, opts = {}) {
   // schedulePolicyCheck uses the same figure but is reachable only from a watcher
   // event, and the watchers here are inert stubs.
   const timers = [];
+  const intervals = [];
+  const configurationListeners = [];
+  const fileWatchers = [];
+  let memoryReconciler = null;
   let provider = null;
   const vscode = {
     ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
@@ -166,12 +170,17 @@ function harness(tempHome, opts = {}) {
       isTrusted: opts.isTrusted ?? true,
       workspaceFolders: opts.workspaceFolders ?? [{ uri: { fsPath: path.join(tempHome, 'workspace') } }],
       createFileSystemWatcher(pattern) {
-        // The Codex memory lint disposes what its subscriptions return (opts.nativeLint), as VS
-        // Code's real watcher events give it a Disposable.
-        if (opts.nativeLint) {
-          return { pattern, onDidChange: disposable, onDidCreate: disposable, onDidDelete: disposable, dispose() {} };
-        }
-        return { pattern, onDidChange() {}, onDidCreate() {}, onDidDelete() {}, dispose() {} };
+        const callbacks = { change: [], create: [], delete: [] };
+        const watcher = {
+          pattern,
+          onDidChange(cb) { callbacks.change.push(cb); return disposable(); },
+          onDidCreate(cb) { callbacks.create.push(cb); return disposable(); },
+          onDidDelete(cb) { callbacks.delete.push(cb); return disposable(); },
+          dispose() {},
+          fire(kind, uri) { for (const cb of callbacks[kind] || []) cb(uri); },
+        };
+        fileWatchers.push(watcher);
+        return watcher;
       },
       getConfiguration() {
         return {
@@ -190,7 +199,7 @@ function harness(tempHome, opts = {}) {
           update: async () => {},
         };
       },
-      onDidChangeConfiguration() { return disposable(); },
+      onDidChangeConfiguration(cb) { configurationListeners.push(cb); return disposable(); },
       onDidChangeWorkspaceFolders() { return disposable(); },
     },
   };
@@ -284,7 +293,11 @@ function harness(tempHome, opts = {}) {
     }
     if (request === './memoryLint' && parent?.filename === extensionPath) {
       return {
-        MemoryLint: class MemoryLint { activate() {} onReconcile() { return { dispose() {} }; } },
+        MemoryLint: class MemoryLint {
+          activate() {}
+          reconfigure() {}
+          onReconcile(fn) { memoryReconciler = fn; return { dispose() {} }; }
+        },
         // COUNTED, not just stubbed. The real memoryReport was 6.99 ms and 25 fs
         // syscalls against a live corpus when this was written, and grows with the store
         // (docs/engineering-record.md, the 2026-10-20 dated note under the refuted rows of
@@ -300,7 +313,7 @@ function harness(tempHome, opts = {}) {
         // real one reads no report.
         memoryStoreDir: () => (opts.memoryReport ? opts.memoryReport().dir : null),
         cfg: () => ({ enabled: true, dir: '', lineBudget: 300, totalBudget: 12000, maxLines: 200 }),
-        discoverDirs: () => [],
+        discoverDirs: () => opts.memoryDirs || [],
         // Only when a test supplies it: without it gatesCardData's census throws inside its
         // own try and the card carries `otherStores: null`, as on a census failure.
         ...(opts.otherStoreGates ? { otherStoreGates: opts.otherStoreGates } : {}),
@@ -318,7 +331,7 @@ function harness(tempHome, opts = {}) {
   // local-drain-extension.test.js already does this, for the same reason.
   //
   // The whole extension DIRECTORY, not just extension.js: autoLearnUi.js and
-  // autoLearnWorkerRunner.js are real requires from it (extension.js:76#autoLearnUi,
+  // autoLearnWorkerRunner.js are real requires from it (extension.js:77#autoLearnUi,
   // extension.js:10#createAutoLearnWorkerRunner), so leaving them cached leaves a second
   // harness holding the first one's instances.
   const extensionDir = path.dirname(extensionPath) + path.sep;
@@ -331,10 +344,17 @@ function harness(tempHome, opts = {}) {
   // Recorded, and unref'd. Unref matters: the contention tests arm 1500 ms
   // retries deliberately and must not keep `node --test` alive waiting for them.
   const originalSetTimeout = global.setTimeout;
+  const originalSetInterval = global.setInterval;
   global.setTimeout = (fn, ms, ...rest) => {
     const handle = originalSetTimeout(fn, ms, ...rest);
     if (typeof handle?.unref === 'function') handle.unref();
     timers.push({ ms, handle });
+    return handle;
+  };
+  global.setInterval = (fn, ms, ...rest) => {
+    const handle = originalSetInterval(fn, ms, ...rest);
+    if (typeof handle?.unref === 'function') handle.unref();
+    intervals.push({ fn, ms, handle });
     return handle;
   };
   const extension = require(extensionPath);
@@ -353,6 +373,18 @@ function harness(tempHome, opts = {}) {
     // How many lock-contention retries were scheduled. See `timers` above for
     // why 1500 ms identifies them uniquely under this harness.
     retriesScheduled() { return timers.filter((entry) => entry.ms === 1500).length; },
+    runIntervals(ms) { for (const entry of intervals.filter((item) => item.ms === ms)) entry.fn(); },
+    fireConfiguration(section) {
+      const event = { affectsConfiguration: (candidate) => candidate === section };
+      for (const listener of configurationListeners) listener(event);
+    },
+    fireWatcher(glob, kind, uri) {
+      for (const watcher of fileWatchers) {
+        const pattern = watcher.pattern?.pattern ?? watcher.pattern;
+        if (pattern === glob) watcher.fire(kind, uri);
+      }
+    },
+    reconcileMemory() { memoryReconciler?.(); },
     answer(...values) { answers.push(...values); },
     arm(plan) { reads.length = 0; reads.push(...plan); },
     // How many armed read directives are still unconsumed. A test that scripts a
@@ -363,7 +395,9 @@ function harness(tempHome, opts = {}) {
     async dispose() {
       await extension.deactivate();
       for (const entry of timers) clearTimeout(entry.handle);
+      for (const entry of intervals) clearInterval(entry.handle);
       global.setTimeout = originalSetTimeout;
+      global.setInterval = originalSetInterval;
       Module._load = originalLoad;
       for (const [key, value] of Object.entries(originalHomeEnv)) {
         if (value === undefined) delete process.env[key];
@@ -845,7 +879,7 @@ test('one push per burst, and the push never runs the wildcarding pass', async (
 // THE WRITE PATH. The test above seeds an already-optimal list, so it exercises the
 // branch where runWildcarding finds a fixed point and returns without writing. On a list
 // that is NOT a fixed point the pass runs TWICE, and the source says so unconditionally at
-// vscode-extension/extension.js:3865#twice -- once for the unlocked probe that decides whether
+// vscode-extension/extension.js:3907#twice -- once for the unlocked probe that decides whether
 // there is work, and once for the authoritative in-lock recompute the write is built from.
 // Handing writeAllow the probe snapshot instead lets another writer land between the two
 // and have a stale removal replayed over its state.
@@ -1831,7 +1865,7 @@ test('the saved-permissions card names over-broad wildcard grants and links to t
 // This is the only assertion in the suite that can see it. Every other test stubs
 // memoryReport and ignores how often it is called, and no test exercises the real
 // one from this path at all — so without a count, reverting the hoist is silent.
-test('one push computes the memory report once, not once per card that needs it', async (t) => {
+test('dashboard cards share one passive memory report across unrelated pushes until invalidated', async (t) => {
   const { tempHome, write } = setup(t);
   write({ permissions: { allow: ['Bash(git status *)'] } });
   const app = harness(tempHome);
@@ -1859,13 +1893,94 @@ test('one push computes the memory report once, not once per card that needs it'
     // rather than pretending a value is there.
     assert.ok('memory' in data, 'the memory card key is present');
 
-    // A second push recomputes: the corpus can change between renders, so the
-    // report is per-push and must NOT be memoised across pushes.
+    // An unrelated render reuses the passive report. Genuine compile/write paths do
+    // not use this cache; the dashboard should not re-read the corpus for a clock tick.
     app.provider.refresh();
     await settle();
     assert.equal(ui.posted.length, 2);
+    assert.equal(app.memoryReports.count, 1, 'an unrelated push re-read the whole memory corpus');
+
+    // MemoryLint's unconditional reconciliation is the bounded missed-watcher
+    // backstop. It invalidates without rendering; the next render reads once.
+    app.reconcileMemory();
+    app.provider.refresh();
+    await settle();
     assert.equal(app.memoryReports.count, 2,
-      'per-push, not cached forever — a corpus edit between renders must be seen');
+      'the reconciliation backstop did not invalidate the passive report');
+  } finally {
+    await app.dispose();
+  }
+});
+
+test('memory corpus and memory configuration changes invalidate the passive dashboard report', async (t) => {
+  const { tempHome, write } = setup(t);
+  write({ permissions: { allow: ['Bash(git status *)'] } });
+  const memoryDir = path.join(tempHome, '.claude', 'projects', 'work', 'memory');
+  fs.mkdirSync(memoryDir, { recursive: true });
+  const changed = path.join(memoryDir, 'changed.md');
+  fs.writeFileSync(changed, 'name: changed\n');
+  const app = harness(tempHome, { memoryDirs: [memoryDir], nativeLint: true });
+  try {
+    const ui = fakeView();
+    app.provider.resolveWebviewView(ui.view);
+    await settle();
+    assert.equal(app.memoryReports.count, 1);
+
+    // The all-memory watcher invalidates even when this particular edit does not
+    // require a dashboard push of its own. The next unrelated push must re-read.
+    app.fireWatcher('*.md', 'change', { fsPath: changed });
+    app.provider.refresh();
+    await settle();
+    assert.equal(app.memoryReports.count, 2, 'a corpus edit reused the pre-edit report');
+
+    // memory.dir and the lint budgets live under this configuration section. The
+    // listener refreshes the panel, and that refresh must use the new configuration.
+    app.fireConfiguration('permissionWildcarding.memory');
+    await settle();
+    assert.equal(app.memoryReports.count, 3, 'a memory configuration change reused the old report');
+  } finally {
+    await app.dispose();
+  }
+});
+
+test('a failed passive memory refresh is retried, and a missed event has a bounded age fallback', async (t) => {
+  const { tempHome, write } = setup(t);
+  write({ permissions: { allow: ['Bash(git status *)'] } });
+  let failOnce = false;
+  const app = harness(tempHome, { memoryReport: () => {
+    if (failOnce) { failOnce = false; throw new Error('memory is between writes'); }
+    return { conf: {}, dir: null, report: null, gateSources: undefined };
+  } });
+  try {
+    const ui = fakeView();
+    app.provider.resolveWebviewView(ui.view);
+    await settle();
+    assert.equal(app.memoryReports.count, 1);
+
+    app.reconcileMemory();
+    failOnce = true;
+    app.provider.refresh();
+    await settle();
+    assert.equal(app.memoryReports.count, 2, 'precondition: the invalidated read did not run');
+    app.provider.refresh();
+    await settle();
+    assert.equal(app.memoryReports.count, 3, 'a transient read failure poisoned the cache instead of recovering');
+    app.provider.refresh();
+    await settle();
+    assert.equal(app.memoryReports.count, 3, 'the recovered report was not cached');
+
+    // The existing watcher/reconcile path is the primary invalidation. This age
+    // ceiling is the second backstop when a host delays both. Drive _push directly
+    // so the test does not wait five real minutes.
+    const realNow = Date.now;
+    const future = realNow() + 6 * 60 * 1000;
+    try {
+      Date.now = () => future;
+      app.provider._push();
+    } finally {
+      Date.now = realNow;
+    }
+    assert.equal(app.memoryReports.count, 4, 'a report older than the bounded fallback was reused');
   } finally {
     await app.dispose();
   }
@@ -2962,7 +3077,8 @@ test('the saved-permissions card says how often its rules are used and opens the
   const save = (rules, list = allow) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, JSON.stringify({ version: 1, computedAt: new Date().toISOString(),
-      since: '2026-08-07T13:34:53.801Z', calls: 1234, files: 3, errors: 0, allowFingerprint: allowFingerprint(list), rules }));
+      since: '2026-08-07T13:34:53.801Z', calls: 1234, files: 3, errors: 0, unreadable: 0,
+      allowFingerprint: allowFingerprint(list), rules }));
   };
   save({ [ruleKey(allow[0])]: { uses: 42, lastUsedAt: new Date().toISOString() },
     [ruleKey(allow[1])]: { uses: 0, lastUsedAt: null } });
@@ -3032,18 +3148,27 @@ test('the agent sessions card lists active sessions by folder name and says none
   try {
     const ui = fakeView();
     app.provider.resolveWebviewView(ui.view);
-    let data;
-    for (let i = 0; i < 80 && !(data?.agentSessions?.sessions?.length); i += 1) { await settle(); data = ui.posted.at(-1); }
-    // MUTATION: drop `agentSessions: sessionsCard,` from the _push payload, or the look's refresh.
-    assert.deepEqual(data?.agentSessions?.sessions?.map((s) => [s.agent, s.id, s.app, s.project, s.mode]),
+    let sessionsUpdate;
+    for (let i = 0; i < 80 && !(sessionsUpdate?.agentSessions?.sessions?.length); i += 1) {
+      await settle();
+      sessionsUpdate = [...ui.posted].reverse().find((message) => message.type === 'sessions');
+    }
+    const data = ui.posted.find((message) => message.type === 'data');
+    // MUTATION: drop the scoped refresh, or route it back through the full dashboard push.
+    assert.deepEqual(sessionsUpdate?.agentSessions?.sessions?.map((s) => [s.agent, s.id, s.app, s.project, s.mode]),
       [['claude', '11111111', 'VS Code', 'alpha', 'auto']],
       'witness:sessions-card -- the active session never reached the panel');
-    assert.ok(!JSON.stringify(data.agentSessions).includes(env.tempHome.replace(/\\/g, '\\\\')), 'no path reached the panel');
+    assert.ok(!JSON.stringify(sessionsUpdate.agentSessions).includes(env.tempHome.replace(/\\/g, '\\\\')), 'no path reached the panel');
+    assert.equal(app.memoryReports.count, 1,
+      'the asynchronous session result rebuilt unrelated dashboard cards');
 
     const panel = runPanelScript(ui.view.webview.html);
     panel.deliver(data);
+    panel.deliver(sessionsUpdate);
     assert.equal(panel.dom.byId.get('stSessions').textContent, '1 active');
-    const rows = panel.dom.byId.get('sessionsList').children;
+    // fakeDom keeps children when innerHTML is assigned; select the rendered
+    // session row rather than counting the earlier "looking" placeholder.
+    const rows = panel.dom.byId.get('sessionsList').children.filter((child) => child.className === 'session');
     assert.equal(rows.length, 1);
     // Two lines: badge and folder name, then the details under the name. As one flex row the
     // details squeezed the name to a character wide in a narrow sidebar (2026-10-19).
@@ -3066,10 +3191,23 @@ test('the agent sessions card lists active sessions by folder name and says none
     assert.equal(panel.dom.byId.get('watching').textContent, 'watching Claude history');
 
     // None active: the badge and the list say so rather than going blank.
-    panel.deliver({ ...data, agentSessions: { sessions: [], lookedAt: Date.now(), error: null } });
+    panel.deliver({ type: 'sessions', agentSessions: { sessions: [], lookedAt: Date.now(), error: null } });
     assert.equal(panel.dom.byId.get('stSessions').textContent, 'none active');
     // The last child: fakeDom's innerHTML is a plain property, so it keeps earlier rows.
     assert.match(panel.dom.byId.get('sessionsList').children.at(-1).textContent, /No Claude or Codex session/);
+
+    const fullPushes = ui.posted.filter((message) => message.type === 'data').length;
+    const scopedBefore = ui.posted.filter((message) => message.type === 'sessions').length;
+    app.runIntervals(60 * 1000);
+    for (let i = 0; i < 20 && ui.posted.filter((message) => message.type === 'sessions').length === scopedBefore; i += 1) {
+      await settle();
+    }
+    assert.equal(ui.posted.filter((message) => message.type === 'data').length, fullPushes,
+      'the active-session minute tick caused a full dashboard push');
+    assert.ok(ui.posted.filter((message) => message.type === 'sessions').length > scopedBefore,
+      'the active-session minute tick did not redraw its own card');
+    assert.equal(app.memoryReports.count, 1,
+      'the active-session minute tick re-read the passive Claude memory report');
   } finally {
     await app.dispose();
   }
@@ -3318,6 +3456,82 @@ test('the Auto Learn card carries a Turn on / Turn off button that posts the tog
     panel.deliver({ ...data, autoLearn: { ...data.autoLearn, enabled: true } });
     assert.equal(toggle.textContent, 'Turn off');
     assert.doesNotMatch(row.textContent, /disabled/);
+  } finally {
+    await app.dispose();
+  }
+});
+
+test('Auto Learn scan start updates only busy controls, while full renders preserve busy on reveal', async (t) => {
+  const env = setup(t);
+  env.write({ permissions: { allow: [], deny: [] } });
+  const app = harness(env.tempHome, { settings: { 'autoLearn.enabled': true } });
+  try {
+    const ui = fakeView();
+    app.provider.resolveWebviewView(ui.view);
+    await settle();
+    const data = ui.posted.find((message) => message.type === 'data');
+    const ready = { ...data, autoLearn: { ...data.autoLearn, enabled: true, mode: 'recommend',
+      busy: false, canUndo: true, counts: { ...data.autoLearn.counts, review: 1 } } };
+    const panel = runPanelScript(ui.view.webview.html);
+    panel.deliver(ready);
+    for (const id of ['alUndo', 'alScan', 'alWhy', 'alReview']) {
+      assert.equal(panel.dom.byId.get(id).disabled, false, `precondition: ${id} starts enabled`);
+    }
+
+    const fullBefore = ui.posted.filter((message) => message.type === 'data').length;
+    const reportsBefore = app.memoryReports.count;
+    app.provider.refreshAutoLearnBusy(true);
+    const busy = ui.posted.at(-1);
+    assert.deepEqual(busy, { type: 'autoLearnBusy', busy: true });
+    panel.deliver(busy);
+    assert.equal(panel.dom.byId.get('stAutoLearn').textContent, 'scanning…');
+    assert.match(panel.dom.byId.get('alsub').textContent, /^scanning…/);
+    for (const id of ['alUndo', 'alScan', 'alWhy', 'alReview']) {
+      assert.equal(panel.dom.byId.get(id).disabled, true, `${id} stayed enabled during the scan`);
+    }
+    assert.notEqual(panel.dom.byId.get('alToggle').disabled, true,
+      'turning Auto Learn off remains available during a scan');
+    assert.equal(ui.posted.filter((message) => message.type === 'data').length, fullBefore,
+      'scan start caused a full dashboard render');
+    assert.equal(app.memoryReports.count, reportsBefore,
+      'scan start re-read the passive Claude memory report');
+
+    // A view first rendered or revealed after scan start misses the scoped message,
+    // so the ordinary full-data path must render the same disabled state.
+    const revealed = runPanelScript(ui.view.webview.html);
+    revealed.deliver({ ...ready, autoLearn: { ...ready.autoLearn, busy: true } });
+    assert.equal(revealed.dom.byId.get('stAutoLearn').textContent, 'scanning…');
+    for (const id of ['alUndo', 'alScan', 'alWhy', 'alReview']) {
+      assert.equal(revealed.dom.byId.get(id).disabled, true, `full busy render left ${id} enabled`);
+    }
+    revealed.deliver({ ...ready, autoLearn: { ...ready.autoLearn, enabled: false, busy: true } });
+    assert.equal(revealed.dom.byId.get('stAutoLearn').textContent, 'scanning…', 'a manual scan stays visible while Auto Learn is off');
+    assert.equal(revealed.dom.byId.get('alToggle').textContent, 'Turn on');
+    for (const [mode, effect] of [['observe', /record observations/], ['recommend', /prepare candidates/], ['auto-safe', /apply eligible rules/]]) {
+      revealed.deliver({ ...ready, autoLearn: { ...ready.autoLearn, enabled: false, mode } });
+      assert.match(revealed.dom.byId.get('alScan').title, effect);
+      assert.equal(revealed.dom.byId.get('alScan').disabled, false);
+    }
+
+    // Completion is deliberately a full render because counts and policy may have
+    // changed; it restores controls from the fresh payload rather than guessing.
+    panel.deliver(ready);
+    for (const id of ['alUndo', 'alScan', 'alWhy', 'alReview']) {
+      assert.equal(panel.dom.byId.get(id).disabled, false, `${id} did not recover on the full render`);
+    }
+
+    // Both scoped notifications are best-effort. A view can be disposed in the
+    // gap after the visibility guard; that must not abort scan dispatch or leave
+    // session discovery's in-flight latch stuck.
+    const postMessage = ui.view.webview.postMessage;
+    ui.view.webview.postMessage = () => { throw new Error('view disposed'); };
+    assert.doesNotThrow(() => app.provider.refreshAutoLearnBusy(true));
+    assert.doesNotThrow(() => app.provider.refreshSessions());
+    ui.view.webview.postMessage = () => Promise.reject(new Error('view rejected delivery'));
+    assert.doesNotThrow(() => app.provider.refreshAutoLearnBusy(true));
+    assert.doesNotThrow(() => app.provider.refreshSessions());
+    await Promise.resolve();
+    ui.view.webview.postMessage = postMessage;
   } finally {
     await app.dispose();
   }
@@ -3578,6 +3792,10 @@ test('the gates card counts retired gates in its line, names them, and offers Ma
 
     // None retired: no count, and no title.
     retired = [];
+    // This fixture changes the memory corpus behind memoryReport. Production gets
+    // the same invalidation from its *.md watcher; drive the reconcile seam here
+    // rather than expecting an unrelated dashboard render to bypass the cache.
+    app.reconcileMemory();
     app.provider.refresh();
     await settle();
     data = ui.posted.at(-1);

@@ -26,6 +26,18 @@ function run(data) {
     const options = data?.options || {};
     const request = data?.args?.[0] || {};
     const memory = readCodexMemory(options);
+    // The extension's passive lint and native-gate reconciliation consume one
+    // read-only corpus snapshot. Gate writes do not: their operation re-reads
+    // sources before and under the instruction locks in codex-memory-gates.js.
+    let nativeGates;
+    if (request.includeNativeGates === true) {
+      try {
+        const { inspectNativeCodexGates } = require('./codex-memory-gates');
+        nativeGates = inspectNativeCodexGates(options, memory);
+      } catch (error) {
+        nativeGates = { error: `Native Codex gates could not inspect the shared memory snapshot: ${error.message || error}` };
+      }
+    }
     // The consolidation job's status rides on this report, and ONLY here: readCodexMemory
     // is also what the native gates signature (src/codex-memory-gates.js) and recall read,
     // and a job status that changes every retry must not move either. A failure costs the
@@ -40,6 +52,7 @@ function run(data) {
     }
     const query = request.query;
     return { ...memory,
+      ...(request.includeNativeGates === true ? { nativeGates } : {}),
       consolidation: { v1: consolidation.v1, v2: consolidation.v2, probes: consolidation.probes },
       diagnostics: [...memory.diagnostics, ...consolidation.diagnostics],
       chunks: typeof query === 'string' && query.trim() ? queryCodexMemory(memory, query, { limit: 30 }) : [] };

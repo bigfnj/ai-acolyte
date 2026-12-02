@@ -306,7 +306,7 @@ function saveRuleUsage(home, rules) {
   const { ruleKey } = require('../src/rule-usage');
   const file = path.join(home, '.claude', 'wildcarding', 'rule-usage.json');
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify({ version: 1, computedAt: new Date().toISOString(), calls: 9,
+  fs.writeFileSync(file, JSON.stringify({ version: 1, computedAt: new Date().toISOString(), calls: 9, errors: 0, unreadable: 0,
     rules: Object.fromEntries(Object.entries(rules).map(([rule, uses]) => [ruleKey(rule), { uses, lastUsedAt: null }])) }));
 }
 

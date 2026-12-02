@@ -329,8 +329,13 @@ function reviewableCandidates(candidates, status = {}, requiredTargets = ['claud
     return pending.length > 0 &&
       pending.every((target) => target === 'claude' && claudeCovered(candidate));
   };
-  const covered = ready.filter(isCovered);
-  return { ready, covered, candidates: ready.filter((candidate) => !isCovered(candidate)) };
+  const covered = [];
+  const uncovered = [];
+  for (const candidate of ready) {
+    if (isCovered(candidate)) covered.push(candidate);
+    else uncovered.push(candidate);
+  }
+  return { ready, covered, candidates: uncovered };
 }
 
 // Rows for Review's read-only "Show covered" list: `covered` from the function above,

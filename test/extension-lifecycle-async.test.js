@@ -14,7 +14,7 @@
 //   - `autoLearnBusy` left true, which short-circuits every later scan.
 //
 // Its own mocks, again: this needs to count spawns, kills and watcher callbacks,
-// and the standing decision in this suite (test/extension-activation.test.js:510#sharing)
+// and the standing decision in this suite (test/extension-activation.test.js:520#sharing)
 // is that duplicating a mock is cheaper than breaking one that works.
 
 const test = require('node:test');
@@ -394,10 +394,11 @@ function harness(tempHome, options = {}) {
             ? options.workerTimeoutMs : runnerOptions.timeoutMs,
           workerFactory: (_filename, workerOptions) => {
             // These fixtures wedge/count the requested Auto Learn operations.
-            // Native gate reconciliation is an independent activation job; let
-            // it complete so it cannot consume the scan's synthetic wedge or
-            // leave the scan queued behind a worker the fixture never releases.
-            if (['codexNativeGates', 'setCodexNativeGates', 'refreshCodexNativeGates']
+            // Native memory/gate reconciliation is an independent activation
+            // job; let it complete so it cannot consume the scan's synthetic
+            // wedge or leave the scan queued behind a worker the fixture never
+            // releases.
+            if (['codexMemory', 'codexNativeGates', 'setCodexNativeGates', 'refreshCodexNativeGates']
               .includes(workerOptions.workerData.operation)) return new FakeWorker();
             let worker;
             if (options.wedgeWorker) worker = new WedgedWorker();

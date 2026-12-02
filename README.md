@@ -160,14 +160,14 @@ Codex rule export remains **experimental**. The feature-by-feature acceptance
 matrix and dated evidence are in
 [`docs/codex-compatibility.md`](docs/codex-compatibility.md).
 
-Version 1.6.0 adds **Show Codex rules** (`vscode-extension/extension.js:3205#showCodexRules`).
+Version 1.6.0 adds **Show Codex rules** (`vscode-extension/extension.js:3238#showCodexRules`).
 It lists local rules and confirms removal of a selected literal allow declaration
-("Remove this Codex allow rule?", `vscode-extension/extension.js:5359#showWarningMessage`). Current Auto Learn builds remember removals across
+("Remove this Codex allow rule?", `vscode-extension/extension.js:5401#showWarningMessage`). Current Auto Learn builds remember removals across
 workspaces. Computed policy remains read-only. This feature is included in the
 1.6.0 package; development checks used isolated staging before release preparation.
 
 Version 1.6.0 also adds **Restore Codex rules**
-(`vscode-extension/extension.js:5159#showCodexRestorePicker`). Restore preserves current rules and deliberate
+(`vscode-extension/extension.js:5201#showCodexRestorePicker`). Restore preserves current rules and deliberate
 removals. The retained catalog lives under the user's `.ai-acolyte/backups` directory
 (`src/auto-learn-manager.js:1431#codexBackupPath`). Codex derived guidance has separate policy and run
 evidence (`src/auto-learn-manager.js:1866#derivedFor`); observed runs are not reported as measured
@@ -201,8 +201,12 @@ keep running successfully, and proposes them before they prompt you again.
 > **Buys you:** prompts that never happen in the first place, rather than prompts
 > you dismiss faster.
 
-Nothing is applied silently. Candidates are sorted into what is safe to apply
-automatically and what needs you to look at it:
+**Turn off** stops the extension's scheduled scans. **Scan now** still reads the
+same history on demand and uses the selected mode. In **observe**, it records
+evidence. In **recommend**, it prepares candidates for review. In **auto-safe**,
+a manual scan can also apply eligible rules. Choose **recommend** for a scan that
+leaves new grants for your review. Turn Auto Learn on to use **Review** or
+**Apply safe**. The Codex after-turn hook and the CLI have separate controls.
 
 ![Auto Learn candidate review](img/02.1-autolearncandidates.png)
 
@@ -674,7 +678,7 @@ header sha. One write and one read cover both agents, `compiledForAgents` refuse
 when any section is torn, and an agent the compile gives no gates has its block removed. A corpus
 with no `agents:` key compiles byte for byte as it did before the key was read. Nothing
 here registers a `SessionStart` hook; the one automatic recompile trigger is `gatesCorpusWatchers`
-(`vscode-extension/extension.js:3427#gatesCorpusWatchers`), watching `*.md` in every discovered memory store and
+(`vscode-extension/extension.js:3467#gatesCorpusWatchers`), watching `*.md` in every discovered memory store and
 compiling then installing after a 2 s debounce.
 
 Retiring and restoring a single gate is `recall.py --gates-retire` and `--gates-restore`. They

@@ -12,6 +12,7 @@ const filename = path.resolve(__dirname, '../src/codex-memory-gates.js');
 const sourceRequire = createRequire(filename);
 const api = sourceRequire(filename);
 const guidance = sourceRequire('./agent-guidance');
+const { readCodexMemory } = sourceRequire('./codex-memory');
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const globalGate = text => `---\nscope: global\n---\n<!-- gate -->\n${text}\n<!-- /gate -->\n`;
 const NATIVE_BEGIN = '<!-- BEGIN permission-wildcarding: native Codex memory gates (managed) -->';
@@ -93,6 +94,20 @@ test('native gate compilation uses explicit global annotations on selected surfa
   }
   assert.equal(status.bodyHash, hash(status.body));
   assert.equal(fs.existsSync(status.compiledPath), false, 'inspection never writes a compiled cache');
+});
+
+test('a shared memory snapshot groups shuffled chunks without changing gate output', (t) => {
+  const box = fixture(t);
+  box.write('MEMORY.md', globalGate('- Registry shared-snapshot rule.'));
+  box.write('rollout_summaries/example.md', globalGate('- Rollout shared-snapshot rule.'));
+  const memory = readCodexMemory(box.options);
+  const shuffled = { ...memory, chunks: memory.chunks.slice().reverse() };
+  const sharedStatus = api.inspectNativeCodexGates(box.options, shuffled);
+  const freshStatus = api.inspectNativeCodexGates(box.options);
+  assert.equal(sharedStatus.body, freshStatus.body);
+  assert.equal(sharedStatus.bodyHash, freshStatus.bodyHash);
+  assert.equal(sharedStatus.sourceSignature, freshStatus.sourceSignature);
+  assert.deepEqual(sharedStatus.gates, freshStatus.gates);
 });
 
 test('remembered prose local scope YAML examples and fenced gate examples never become standing rules', (t) => {
@@ -577,6 +592,10 @@ test('native gates never see consolidation status', { skip: typeof GatesDatabase
   assert.equal(after.diagnostics.some(item => item.code === 'consolidation-failed'), false);
   // Witness: the same home through the worker does carry the warning, so the store is real.
   const { run } = require('../src/auto-learn-worker');
-  const report = run({ operation: 'codexMemory', options: { ...box.options, run: () => { throw new Error('spawned'); } }, args: [{}] });
+  const report = run({ operation: 'codexMemory', options: { ...box.options, run: () => { throw new Error('spawned'); } },
+    args: [{ includeNativeGates: true }] });
   assert.equal(report.diagnostics.filter(item => item.code === 'consolidation-failed').length, 1);
+  assert.equal(report.nativeGates.sourceSignature, before.sourceSignature,
+    'the passive gate view shares the pre-consolidation memory snapshot');
+  assert.equal(report.nativeGates.fingerprint, before.fingerprint);
 });

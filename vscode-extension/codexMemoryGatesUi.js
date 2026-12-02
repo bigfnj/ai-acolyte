@@ -1,13 +1,19 @@
 'use strict';
 
 const path = require('path');
+const { codexMemorySnapshotVersion } = require('./codexMemorySnapshot');
+
+const SUPERSEDED = Symbol('superseded native gate snapshot');
 
 // The installed instruction marker is the opt-in. The worker rechecks it under
 // the instruction locks, including on an automatic refresh queued before Remove.
-function createCodexMemoryGatesUi(vscode, { run, codexHome, refresh = () => {},
+function createCodexMemoryGatesUi(vscode, { run, readSnapshot = null, codexHome, refresh = () => {},
   debounceMs = 300, reconcileMs = 300000 }) {
   let disposed = false, reviewing = false, active = false, reconcileNeeded = false, timer, interval;
   let tail = Promise.resolve(), status = null, error = null, watchError = null;
+  let timerNeedsFreshTarget = false, reconcileFlight = null, requested = 0, completed = 0;
+  let pendingSnapshot, pendingFresh = false;
+  let targetRevision = 0, targetFreshRequired = false, minimumSnapshotVersion = null;
   const watchers = [];
   const queue = (task) => {
     const pending = tail.then(() => disposed ? undefined : task());
@@ -18,33 +24,132 @@ function createCodexMemoryGatesUi(vscode, { run, codexHome, refresh = () => {},
   const warn = (message) => { if (!disposed) vscode.window.showWarningMessage(`AI Acolyte: ${message}`); };
   const installed = (report) => report?.target?.on || report?.target?.shadowedPaths?.length > 0;
 
+  function accept(report) {
+    const root = path.join(codexHome, 'memories');
+    if (!report || typeof report !== 'object' || report.agent !== 'codex'
+      || path.resolve(report.codexHome || '') !== path.resolve(codexHome)
+      || path.resolve(report.root || '') !== path.resolve(root)
+      || !report.target || typeof report.target.path !== 'string') {
+      throw new Error('Native Codex gates received an invalid shared memory snapshot.');
+    }
+    const next = { ...report, target: {
+      ...report.target,
+      shadowedPaths: Array.isArray(report.target.shadowedPaths) ? report.target.shadowedPaths : [],
+    } };
+    if (!disposed) status = next;
+    return next;
+  }
+
+  async function inspectRaw() {
+    return run('codexNativeGates');
+  }
+
   async function inspect() {
-    const report = await run('codexNativeGates');
-    if (!disposed) status = report;
-    return report;
+    return accept(await inspectRaw());
   }
 
-  async function reconcile() {
-    return queue(async () => {
-      if (reviewing) { reconcileNeeded = true; return; }
-      try {
-        await run('refreshCodexNativeGates');
+  async function freshPassive() {
+    const revision = targetRevision;
+    if (timer && timerNeedsFreshTarget) {
+      clearTimeout(timer); timer = null; timerNeedsFreshTarget = false;
+    }
+    if (typeof readSnapshot !== 'function') {
+      const report = await inspectRaw();
+      if (revision !== targetRevision) return SUPERSEDED;
+      targetFreshRequired = false;
+      return accept(report);
+    }
+    // `fresh` is stronger than ordinary sharing: a target event must not join
+    // a corpus read that began before AGENTS.md or the selected home changed.
+    const report = await readSnapshot({ fresh: true });
+    if (revision !== targetRevision) return SUPERSEDED;
+    if (report?.nativeGates?.error) throw new Error(report.nativeGates.error);
+    const gates = report?.nativeGates;
+    const version = codexMemorySnapshotVersion(gates) ?? codexMemorySnapshotVersion(report);
+    const accepted = accept(gates);
+    targetFreshRequired = false;
+    if (version !== null) minimumSnapshotVersion = Math.max(minimumSnapshotVersion ?? version, version);
+    return accepted;
+  }
+
+  async function passive(snapshot) {
+    if (snapshot === undefined || targetFreshRequired) return freshPassive();
+    if (snapshot?.error) throw new Error(snapshot.error);
+    const version = codexMemorySnapshotVersion(snapshot);
+    if (version !== null && minimumSnapshotVersion !== null && version < minimumSnapshotVersion) return SUPERSEDED;
+    return accept(snapshot);
+  }
+
+  async function reconcileOnce(snapshot) {
+    if (reviewing) { reconcileNeeded = true; return; }
+    try {
+      const before = await passive(snapshot);
+      if (disposed) return;
+      if (before === SUPERSEDED) return;
+      // No installed marker means there is nothing to maintain. The passive
+      // status above is already the answer for the card, so do not read the
+      // whole native-memory corpus a second time merely to return "skipped".
+      if (installed(before)) {
+        const result = await run('refreshCodexNativeGates');
         if (disposed) return;
-        await inspect();
-        if (!disposed) error = null;
-      } catch (failure) {
-        if (disposed) return;
-        error = failure.message;
-        try { await inspect(); } catch { /* keep the useful refresh failure */ }
+        if (result?.status) accept(result.status);
+        else await inspect();
       }
-      publish();
-    });
+      if (!disposed) error = null;
+    } catch (failure) {
+      if (disposed) return;
+      error = failure.message;
+      try { await inspect(); } catch { /* keep the useful refresh failure */ }
+    }
+    publish();
   }
 
-  function schedule() {
+  // One active reconcile plus at most one trailing reconcile. Watcher, lint and
+  // periodic requests can arrive independently; every request made while work
+  // is in flight is represented by the single latest trailing pass. A request
+  // without a supplied snapshot wins over a supplied one because an AGENTS.md
+  // or home transition must take a fresh target reading.
+  function reconcile(snapshot) {
+    if (disposed) return Promise.resolve();
+    const supplied = arguments.length > 0;
+    if (timer && (!supplied || !timerNeedsFreshTarget)) {
+      clearTimeout(timer); timer = null; timerNeedsFreshTarget = false;
+    }
+    requested += 1;
+    if (supplied) {
+      if (!pendingFresh) pendingSnapshot = snapshot;
+    } else {
+      pendingFresh = true;
+      pendingSnapshot = undefined;
+    }
+    if (!reconcileFlight) {
+      const flight = (async () => {
+        try {
+          while (!disposed && completed < requested) {
+            const through = requested;
+            const next = pendingFresh ? undefined : pendingSnapshot;
+            pendingFresh = false; pendingSnapshot = undefined;
+            await queue(() => reconcileOnce(next));
+            completed = through;
+          }
+        } finally {
+          if (reconcileFlight === flight) reconcileFlight = null;
+        }
+      })();
+      reconcileFlight = flight;
+    }
+    return reconcileFlight;
+  }
+
+  function schedule(needsFreshTarget = false) {
     if (disposed) return;
+    if (needsFreshTarget) {
+      targetRevision += 1;
+      targetFreshRequired = true;
+    }
     clearTimeout(timer);
-    timer = setTimeout(() => { timer = null; void reconcile(); }, debounceMs);
+    timerNeedsFreshTarget = timerNeedsFreshTarget || needsFreshTarget;
+    timer = setTimeout(() => { timer = null; timerNeedsFreshTarget = false; void reconcile(); }, debounceMs);
     timer.unref?.();
   }
 
@@ -65,11 +170,12 @@ function createCodexMemoryGatesUi(vscode, { run, codexHome, refresh = () => {},
       };
       watchers.push(native, native.onDidCreate(changed), native.onDidChange(changed), native.onDidDelete(changed));
       const instructions = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(codexHome, 'AGENTS{,.override}.md'));
-      watchers.push(instructions, instructions.onDidCreate(schedule), instructions.onDidChange(schedule), instructions.onDidDelete(schedule));
+      const instructionsChanged = () => schedule(true);
+      watchers.push(instructions, instructions.onDidCreate(instructionsChanged), instructions.onDidChange(instructionsChanged), instructions.onDidDelete(instructionsChanged));
       const parent = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(path.dirname(codexHome), '*'));
       const homeChanged = (uri) => {
         if (typeof uri?.fsPath === 'string' && (!uri.scheme || uri.scheme === 'file') && path.relative(codexHome, uri.fsPath) === '') {
-          watch(); schedule();
+          watch(); schedule(true);
         }
       };
       watchers.push(parent, parent.onDidCreate(homeChanged), parent.onDidDelete(homeChanged));
@@ -122,7 +228,7 @@ function createCodexMemoryGatesUi(vscode, { run, codexHome, refresh = () => {},
     } catch (failure) { error = failure.message; warn(error); }
     finally {
       reviewing = false;
-      if (reconcileNeeded) { reconcileNeeded = false; schedule(); }
+      if (reconcileNeeded) { reconcileNeeded = false; schedule(true); }
       publish();
     }
   }
@@ -137,7 +243,11 @@ function createCodexMemoryGatesUi(vscode, { run, codexHome, refresh = () => {},
       active = true; watch();
       interval = setInterval(() => { watch(); void reconcile(); }, reconcileMs);
       interval.unref?.();
-      void reconcile();
+      // Give the linter's activation read one debounce window to supply the
+      // shared snapshot. Standalone use and a failed/disabled linter still run
+      // independently when this timer fires.
+      if (typeof readSnapshot === 'function') schedule();
+      else void reconcile();
     },
     dispose() {
       disposed = true;

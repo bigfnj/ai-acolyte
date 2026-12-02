@@ -337,6 +337,7 @@ test('extension activates with mocked VS Code and deactivates without live polic
   const watchers = [];
   const warnings = [];
   let autoLearnEnabled = true;
+  let configReads = 0;
   let configurationHandler;
   const vscode = {
     ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
@@ -365,12 +366,13 @@ test('extension activates with mocked VS Code and deactivates without live polic
       workspaceFolders: [{ uri: { fsPath: path.join(tempHome, 'workspace') } }],
       createFileSystemWatcher(pattern) {
         const watcher = {
-          pattern, onDidChange() {}, onDidCreate() {}, onDidDelete() {}, dispose() {},
+          pattern, onDidChange(handler) { this.change = handler; }, onDidCreate() {}, onDidDelete() {}, dispose() {},
         };
         watchers.push(watcher);
         return watcher;
       },
       getConfiguration() {
+        configReads++;
         return {
           get: (key, fallback) => key === 'autoLearn.enabled' ? autoLearnEnabled : fallback,
           inspect: () => ({}), update: async () => {},
@@ -463,6 +465,12 @@ test('extension activates with mocked VS Code and deactivates without live polic
       'and clears the periodic scan interval before re-arming it');
     assert.equal(timers.intervals - armed.intervals, 1,
       'and re-arms it, because autoLearn.enabled is still true');
+    const historyWatcher = watchers.find((watcher) => watcher.pattern.pattern === 'sessions/**/*.jsonl');
+    const readsBeforeAppend = configReads;
+    const timersBeforeAppend = timers.timeouts;
+    historyWatcher.change();
+    assert.equal(configReads, readsBeforeAppend, 'a transcript append uses the configured debounce without rereading settings');
+    assert.equal(timers.timeouts, timersBeforeAppend + 1);
 
     // Then that it RE-READS the setting rather than reusing what activate() saw.
     // Switching Auto Learn off has to stop the periodic scan; a handler that
@@ -477,6 +485,8 @@ test('extension activates with mocked VS Code and deactivates without live polic
       'disabling autoLearn clears the periodic scan interval');
     assert.equal(timers.intervals - disabled.intervals, 0,
       'and does not re-arm one');
+    historyWatcher.change();
+    assert.equal(timers.timeouts, disabled.timeouts, 'disabling Auto Learn and subsequent appends schedule no scan');
 
     await commands.get('permission-wildcarding.autoLearnReview')();
     await commands.get('permission-wildcarding.autoLearnApplySafe')();
@@ -515,8 +525,9 @@ test('activation does not leak channels, watchers or timers', async () => {
   const commands = new Map();
   const channels = [];
   const watchers = [];
-  const timers = { created: 0, cleared: 0 };
+  const timers = { timeouts: new Map(), intervals: new Map() };
   let folderHandler;
+  let dashboardProvider;
 
   // A policy that cannot be parsed reports `degraded`, which is the cheapest
   // fixture that gets past the early returns in showAutoLearnBlocked and
@@ -543,7 +554,7 @@ test('activation does not leak channels, watchers or timers', async () => {
         channels.push(channel);
         return channel;
       },
-      registerWebviewViewProvider() { return disposable(); },
+      registerWebviewViewProvider(_viewId, provider) { dashboardProvider = provider; return disposable(); },
       setStatusBarMessage() {}, showErrorMessage() {},
       showInformationMessage() {}, showWarningMessage() {},
     },
@@ -574,8 +585,34 @@ test('activation does not leak channels, watchers or timers', async () => {
   Object.assign(process.env, { HOME: tempHome, USERPROFILE: tempHome, CODEX_HOME: path.join(tempHome, '.codex') });
   const realSetTimeout = global.setTimeout;
   const realClearTimeout = global.clearTimeout;
-  global.setTimeout = (...args) => { timers.created += 1; return realSetTimeout(...args); };
-  global.clearTimeout = (...args) => { timers.cleared += 1; return realClearTimeout(...args); };
+  const realSetInterval = global.setInterval;
+  const realClearInterval = global.clearInterval;
+  global.setTimeout = (callback, ms, ...args) => {
+    let handle;
+    const record = { kind: 'timeout', ms, active: true, cleared: false, fired: false };
+    handle = realSetTimeout((...firedArgs) => {
+      record.active = false;
+      record.fired = true;
+      return callback(...firedArgs);
+    }, ms, ...args);
+    timers.timeouts.set(handle, record);
+    return handle;
+  };
+  global.setInterval = (callback, ms, ...args) => {
+    const record = { kind: 'interval', ms, active: true, cleared: false, fires: 0 };
+    const handle = realSetInterval((...firedArgs) => {
+      record.fires += 1;
+      return callback(...firedArgs);
+    }, ms, ...args);
+    timers.intervals.set(handle, record);
+    return handle;
+  };
+  const markCleared = (handle) => {
+    const record = timers.timeouts.get(handle) || timers.intervals.get(handle);
+    if (record) { record.active = false; record.cleared = true; }
+  };
+  global.clearTimeout = (handle) => { markCleared(handle); return realClearTimeout(handle); };
+  global.clearInterval = (handle) => { markCleared(handle); return realClearInterval(handle); };
   Module._load = function load(request, parent, isMain) {
     if (request === 'vscode') return vscode;
     if (request === 'os') return { ...os, homedir: () => tempHome };
@@ -602,6 +639,21 @@ test('activation does not leak channels, watchers or timers', async () => {
     const context = { subscriptions: [] };
     extension.activate(context);
 
+    // Resolve a real dashboard-shaped view so both lifecycle-only handles are
+    // present: its debounced first push and the active-sessions minute interval.
+    // Counting clear calls never exercised either path.
+    assert.ok(dashboardProvider, 'the dashboard provider was registered');
+    dashboardProvider.resolveWebviewView({
+      visible: true,
+      webview: {
+        options: null, html: null,
+        onDidReceiveMessage() { return disposable(); },
+        postMessage() { return Promise.resolve(true); },
+      },
+      onDidDispose() { return disposable(); },
+      onDidChangeVisibility() { return disposable(); },
+    });
+
     // One channel for the extension, not one per invocation. Three sites used
     // to create one every time and never dispose it, including a palette
     // command with no call limit.
@@ -623,7 +675,20 @@ test('activation does not leak channels, watchers or timers', async () => {
     assert.equal(watchers.filter((w) => !w.disposed).length, watchersAfterActivate,
       'every superseded watcher was disposed rather than pinned');
 
-    const clearedBefore = timers.cleared;
+    // Re-arm the dashboard debounce immediately before teardown, so this test
+    // proves the live handle is cancelled rather than merely observing that an
+    // earlier 60 ms callback happened to finish.
+    dashboardProvider.refresh();
+    const activeBefore = [
+      ...[...timers.timeouts.values()].filter((timer) => timer.active),
+      ...[...timers.intervals.values()].filter((timer) => timer.active),
+    ];
+    assert.ok(activeBefore.some((timer) => timer.kind === 'timeout' && timer.ms === 60),
+      'precondition: the dashboard debounce is armed');
+    assert.ok(activeBefore.some((timer) => timer.kind === 'interval' && timer.ms === 60 * 1000),
+      'precondition: the active-sessions minute interval is armed');
+    assert.ok(activeBefore.some((timer) => timer.kind === 'interval' && timer.ms >= 5 * 60 * 1000),
+      'precondition: a background reconciliation interval is armed');
     await extension.deactivate();
     assert.ok(channels.every((channel) => channel.disposed), 'the channel is disposed');
 
@@ -636,16 +701,16 @@ test('activation does not leak channels, watchers or timers', async () => {
     }
     assert.equal(watchers.filter((w) => !w.disposed).length, 0,
       'the single drain subscription disposes whatever is currently attached');
-    // Seven clearTimeout calls, up from five. The five that were always there
-    // are debounceTimer, policyBounce, localDrainBounce, memBounce and
-    // autoLearnBounce; the two added are gatesBounce, whose callback spawns
-    // Python, and the deferred recall check, whose handle was never captured at
-    // all. autoLearnTimer is a clearInterval and so is not in this count.
-    // Sixteen, measured 2026-10-19 with threadsBounce (the open-threads recompile, which spawns
-    // Python and then writes the instruction files) the last one added. The bound was 7 and
-    // deactivate already cleared 15, so it could not fail for a timer dropped since; now it does.
-    assert.ok(timers.cleared - clearedBefore >= 16,
-      `deactivate cleared ${timers.cleared - clearedBefore} timeouts, expected at least 16`);
+    // Assert ownership, not a magic number of clearTimeout(null) calls. The old
+    // count stayed green when a real interval leaked and went red when a timer
+    // moved behind a disposable. It also missed timers created DURING teardown.
+    const leaked = [
+      ...[...timers.timeouts.values()].filter((timer) => timer.active),
+      ...[...timers.intervals.values()].filter((timer) => timer.active),
+    ].map((timer) => `${timer.kind}:${timer.ms}`);
+    assert.deepEqual(leaked, [], `teardown left armed timer handles: ${leaked.join(', ')}`);
+    assert.ok(activeBefore.every((timer) => timer.cleared || timer.fired),
+      'a timer armed before teardown was neither cancelled nor allowed to finish');
   } finally {
     // Unconditional, and it has to be. When an assertion above fails,
     // deactivate never runs, and the deferred recall check then fires ten
@@ -656,6 +721,8 @@ test('activation does not leak channels, watchers or timers', async () => {
     try { await extension?.deactivate?.(); } catch { /* already down */ }
     global.setTimeout = realSetTimeout;
     global.clearTimeout = realClearTimeout;
+    global.setInterval = realSetInterval;
+    global.clearInterval = realClearInterval;
     Module._load = originalLoad;
     for (const [key, value] of Object.entries(originalHomeEnv)) {
       if (value === undefined) delete process.env[key];

@@ -241,11 +241,19 @@ Re-verify before acting on anything here, including this paragraph.
 | FIXED | Removing a rule from the no-use picker rechecks eligibility inside the settings writer, under the policy lock. A policy edit at the writer's reread or a confirmation answered after reload preserves both settings and backup. A positive control verifies that a still-eligible, confirmed removal updates both. |
 | ACCEPTED-RECORDED | Cooperating settings writers share the policy lock. For external editors, the writer compares the settings bytes immediately before replacement. An external write in the gap between that comparison and the operating system's replacement remains possible. |
 | ACCEPTED-RECORDED | A known-policy history failure, including a missing history root, backs off for up to a day. Count now can retry as soon as the files appear. A worker crash before it identifies its policy leaves the shared cache alone and can retry at a later scheduled check. A reused live PID can hold the recount lease for at most an hour after renewal stops. These limits preserve recovery while keeping background scans bounded. |
+| ACCEPTED-RECORDED | If another editor has already removed the selected rule, the picker uses the same message as other stale selections. It leaves settings and backup alone. A retired dashboard registration ignores a late resolve. The successor registration owns rendering and commands. |
 
 On 2026-12-02 a local synthetic workload used 240 candidate families and 180 allow rules.
 Median review filtering fell from 13.89 ms to 7.28 ms across nine alternating pairs after
 warm-up. Each run returned the same 180 covered and 60 uncovered families. This measures
 the filtering operation. Whole-window responsiveness needs a representative editor workload.
+
+Runtime commit `756cf12` passed 2,179 local tests with two POSIX-only skips on Windows.
+The post-push audit passed 434 checks. The extracted VSIX passed 13 real-editor checks and
+17 packaged-handler checks. CLI and hook smoke passed 19 of 19. All eight jobs passed in
+GitHub Actions run [46935475359](https://github.com/bigfnj/ai-acolyte/actions/runs/46935475359).
+The final independent AgentBroker review ran 201 focused tests on an archive of that commit
+and accepted the dashboard ownership and guarded-removal changes.
 
 ## Open
 

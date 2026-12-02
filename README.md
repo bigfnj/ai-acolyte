@@ -8,6 +8,11 @@ For Claude Code it watches `~/.claude/settings.json` and generalizes individual
 approvals into command families. Auto Learn reads Claude Code and Codex history
 and emits policy in each agent's native format.
 
+**Version 1.10.1 reduces background work while agents are busy.** Session updates
+refresh just the Agent sessions card, hidden scans skip building the review list,
+and editor windows share rule-use recounts. Turn off Auto Learn to pause scheduled
+scans. **Scan now** still checks new history using your selected learning mode.
+
 **Version 1.10.0 explains a stale Codex `MEMORY.md`**: a reference to a rollout summary that Codex
 has since renamed reads `renamed-reference` and links the summary's current file, instead of
 "missing or unreadable"; and the Codex memory card shows whether Codex's own memory consolidation is
@@ -109,7 +114,7 @@ extension too:
 
 ```bash
 npm run package                                   # builds the .vsix
-code --install-extension ai-acolyte-v1100.vsix
+code --install-extension ai-acolyte-v1101.vsix
 ```
 
 Name the version rather than globbing it. Old builds accumulate in the repo root, they

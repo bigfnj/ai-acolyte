@@ -236,6 +236,7 @@ Re-verify before acting on anything here, including this paragraph.
 | FIXED | A rule-use lease can recover after PID reuse or a failed unlink. Only the active count renews it. A displaced count cannot publish. A failed count records a shared 24-hour retry interval keyed to the effective policy. Count now bypasses that interval. Real workers and independent-window fixtures exercise recovery, successful retry and publication with the lease held. |
 | FIXED | Rule-use counts now identify the allow list and all user and managed blockers. Windows observe a completed recount or shared failure. A stale or incomplete result cannot authorize the no-use removal, including after confirmation. The dashboard, picker and coordination tests cover policy changes before the worker starts, while it runs and while the dialog is open. |
 | CLOSED-VERIFIED | A session tick updates the last-write age from its timestamp without reloading the other cards. The manual native-memory inspection can share a read-only snapshot with lint. The native gate writer rereads sources under lock. |
+| FIXED | The spawn census now follows rule-use cancellation through its shared worker-stop function. Its previous assertion required an inline call at the old location. Both the census and the real worker teardown tests cover the new path. |
 
 On 2026-12-02 a local synthetic workload used 240 candidate families and 180 allow rules.
 Median review filtering fell from 13.89 ms to 7.28 ms across nine alternating pairs after

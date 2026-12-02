@@ -8,7 +8,7 @@ const crypto = require('crypto');
 const https  = require('https');
 const { execFile } = require('child_process');
 const { createAutoLearnWorkerRunner } = require('./autoLearnWorkerRunner');
-
+const { migrateAutoLearnTiming } = require('./autoLearnTimingMigration');
 // Share core logic with the hook variant — permissions.js is copied into
 // src/ by scripts/package.mjs so both modes stay in sync from a single source.
 const {
@@ -3825,12 +3825,12 @@ function disposeMemoryWatchers() {
   }
 }
 
-// Learn on startup, on either agent's JSONL appends, and periodically to
-// reconcile events missed while the extension host was suspended.
-// This sits immediately after activate() so all dashboard state already exists.
 function startAutoLearn(context) {
+  const generation = activationGeneration;
   registerAutoLearnWatchers(context);
   scheduleAutoLearn(750);
+  migrateAutoLearnTiming(vscode, context, () => isCurrentActivation(generation))
+    .catch((error) => console.warn('AI Acolyte could not migrate all Auto Learn timers:', error.message));
 }
 
 function readCodexConfigState() {

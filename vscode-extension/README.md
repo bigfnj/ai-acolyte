@@ -267,8 +267,12 @@ and fresh-runtime evidence in the compatibility document.
 Each transcript change restarts the quiet period set by
 `permissionWildcarding.autoLearn.debounceSeconds` (default **120** seconds). A separate
 timer checks for missed changes at `permissionWildcarding.autoLearn.intervalMinutes`
-(default **15** minutes), even if transcripts are still changing. Timing values you set in
-VS Code take precedence over these defaults.
+(default **15** minutes), even if transcripts are still changing.
+
+On upgrade, a saved quiet period of 20 seconds moves to 120 seconds, and a saved
+interval of 5 minutes moves to 15 minutes. The upgrade handles each setting
+independently and preserves other custom timings. You can choose either old value
+again after this one-time update.
 
 `permissionWildcarding.autoLearn.codexExecutable` (default `codex`) selects the Codex CLI.
 `permissionWildcarding.autoLearn.workerTimeoutSeconds` (default **300** seconds) limits

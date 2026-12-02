@@ -208,7 +208,7 @@ async function windowOver(t, tiers = {}, options = {}) {
   };
   t.after(close);
   openWindow = close;
-  try { extension.activate({ subscriptions: [] }); } catch (error) { await close(); throw error; }
+  try { extension.activate({ subscriptions: [], ...options.context }); } catch (error) { await close(); throw error; }
   return {
     home, workspace, settings, lines, messages, warnings, errors, updates, runs, commands, close,
     // The command handler as VS Code holds it, which outlives deactivate() until the
@@ -457,4 +457,18 @@ test('every command title the Auto Learn messages quote is one the manifest cont
     `precondition: the messages quote both titles: ${JSON.stringify(quoted)}`);
   const unknown = quoted.filter((title) => !titles.has(title));
   assert.deepEqual(unknown, [], `messages quote titles the manifest does not contribute: ${unknown.join(', ')}`);
+});
+
+test('normal activation migrates legacy timings even with Auto Learn turned off', async (t) => {
+  const state = { get() {}, async update() {} };
+  const app = await windowOver(t, {
+    [KEY]: { globalValue: false },
+    'autoLearn.debounceSeconds': { globalValue: 20 },
+    'autoLearn.intervalMinutes': { workspaceValue: 5 },
+  }, { context: { globalState: state, workspaceState: state } });
+  await until(() => app.updates.length >= 2, 4000, 'the extension did not migrate the saved timings on activation');
+  assert.deepEqual(app.settings['autoLearn.debounceSeconds'], { globalValue: 120 });
+  assert.deepEqual(app.settings['autoLearn.intervalMinutes'], { workspaceValue: 15 });
+  assert.deepEqual(app.settings[KEY], { globalValue: false });
+  assert.deepEqual(app.scans(), []);
 });

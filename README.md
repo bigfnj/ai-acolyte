@@ -10,8 +10,9 @@ and emits policy in each agent's native format.
 
 **Version 1.10.2 spaces out automatic history scans.** By default, Auto Learn waits for
 2 minutes of quiet after the last transcript change. A separate timer checks for missed
-changes every 15 minutes. Existing timing settings take precedence. Use **Scan now**
-to check new history on demand.
+changes every 15 minutes. On upgrade, a saved 20-second quiet period or 5-minute interval
+moves to its new default once. Other custom timings carry over, and you can choose the
+old timings again afterward. Use **Scan now** to check new history on demand.
 
 **Version 1.10.1 reduces background work while agents are busy.** Session updates
 refresh just the Agent sessions card, hidden scans skip building the review list,

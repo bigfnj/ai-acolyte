@@ -170,6 +170,7 @@ function liveBodyResponse() {
 
 function harness(tempHome, options = {}) {
   const commands = new Map();
+  const executedCommands = [];
   const watchers = [];
   const spawns = [];
   const configListeners = [];
@@ -233,7 +234,7 @@ function harness(tempHome, options = {}) {
     Uri: { file: (fsPath) => ({ fsPath }) },
     commands: {
       registerCommand(id, handler) { commands.set(id, handler); return disposable(); },
-      executeCommand() {},
+      executeCommand(id) { executedCommands.push(id); },
     },
     window: {
       createStatusBarItem() {
@@ -489,11 +490,17 @@ function harness(tempHome, options = {}) {
   };
 
   const originalSetInterval = global.setInterval;
+  const originalClearInterval = global.clearInterval;
   global.setInterval = (fn, ms) => {
     const handle = originalSetInterval(fn, ms);
     if (typeof handle?.unref === 'function') handle.unref();
-    intervals.push({ fn, ms, handle });
+    intervals.push({ fn, ms, handle, cleared: false });
     return handle;
+  };
+  global.clearInterval = (handle) => {
+    const interval = intervals.find((entry) => entry.handle === handle);
+    if (interval) interval.cleared = true;
+    return originalClearInterval(handle);
   };
 
   purge();
@@ -517,6 +524,7 @@ function harness(tempHome, options = {}) {
     commands,
     discoverCalls,
     errors,
+    executedCommands,
     extension,
     httpsRequests,
     infos,
@@ -598,6 +606,7 @@ function harness(tempHome, options = {}) {
       await extension.deactivate();
       for (const entry of intervals) clearInterval(entry.handle);
       global.setInterval = originalSetInterval;
+      global.clearInterval = originalClearInterval;
       Module._load = originalLoad;
       for (const [key, value] of Object.entries(originalHomeEnv)) {
         if (value === undefined) delete process.env[key];
@@ -1522,6 +1531,81 @@ test('a re-activate during the drain keeps its own dashboard and memory lint', T
     await app.commands.get('permission-wildcarding.autoLearnScan')();
     assert.ok(!app.errors.some((m) => /deactivating/.test(m)),
       'the successor did not inherit the dead worker runner');
+  } finally {
+    await app.dispose();
+  }
+});
+
+test('a retired dashboard view cannot steal the successor timer, refresh or command routes', TEST_TIMEOUT, async (t) => {
+  const home = tempHome(t);
+  const app = harness(home, { settings: { 'autoLearn.enabled': false } });
+  const makeView = () => {
+    let onDispose = () => {};
+    let onVisibility = () => {};
+    let onMessage = () => {};
+    const posted = [];
+    const view = {
+      visible: true,
+      webview: {
+        options: null,
+        html: '',
+        postMessage(message) { posted.push(message); return Promise.resolve(true); },
+        onDidReceiveMessage(callback) { onMessage = callback; return disposable(); },
+      },
+      onDidDispose(callback) { onDispose = callback; return disposable(); },
+      onDidChangeVisibility(callback) { onVisibility = callback; return disposable(); },
+    };
+    return {
+      view,
+      posted,
+      dispose: () => onDispose(),
+      show: () => onVisibility(),
+      deliver: (message) => onMessage(message),
+    };
+  };
+
+  try {
+    const predecessor = app.provider;
+    const retired = makeView();
+    predecessor.resolveWebviewView(retired.view);
+    await tick(100);
+
+    // deactivate() clears the predecessor's handle synchronously, then yields.
+    // Re-activate before its old subscriptions and webview callbacks are drained.
+    const teardown = app.extension.deactivate();
+    app.reactivate();
+    const successor = app.provider;
+    assert.notEqual(successor, predecessor, 'the second activation registered a fresh provider');
+
+    const live = makeView();
+    successor.resolveWebviewView(live.view);
+    await tick(100);
+    const liveMinuteTimer = app.intervals.findLast((entry) => entry.ms === 60 * 1000 && !entry.cleared);
+    assert.ok(liveMinuteTimer, 'the successor installed its Agent sessions minute timer');
+
+    // A late visibility event and webview message used to call refresh() on the
+    // retired provider, replacing the successor's shared debounce. A command
+    // message was dispatched into the new activation as well.
+    const beforePush = live.posted.length;
+    const beforeCommands = app.executedCommands.length;
+    successor.refresh();
+    retired.show();
+    retired.deliver({ type: 'refresh' });
+    retired.deliver({ type: 'autoLearnScan' });
+    await tick(120);
+    assert.ok(live.posted.length > beforePush,
+      'a stale provider cancelled the successor dashboard refresh');
+    assert.equal(app.executedCommands.length, beforeCommands,
+      'a stale webview dispatched a command into the successor activation');
+
+    // Its late disposal used to clear the module-global slot without proving
+    // that the handle still belonged to this view.
+    retired.dispose();
+    assert.equal(liveMinuteTimer.cleared, false,
+      'the retired view cleared the successor Agent sessions timer');
+    assert.equal(app.intervals.filter((entry) => entry.ms === 60 * 1000 && !entry.cleared).length, 1,
+      'the successor should retain exactly one Agent sessions minute timer');
+    await teardown;
   } finally {
     await app.dispose();
   }

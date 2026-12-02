@@ -1849,7 +1849,7 @@ async function runAutoLearnScan(manual = false, userInitiated = false) {
     return null;
   } finally {
     // Only if this scan still owns the latch. deactivate() guards its own clear the
-    // same way (extension.js:7502#autoLearnBusy) and that guard was UNFALSIFIABLE until
+    // same way (extension.js:7520#autoLearnBusy) and that guard was UNFALSIFIABLE until
     // this one existed — deleting it left the suite green, because this line cleared the
     // latch for it on every path. Both halves are needed and the pair is one rule.
     //
@@ -5676,14 +5676,21 @@ class WildcardingViewProvider {
   constructor(context) {
     this.context = context;
     this.view = null;
+    this.generation = activationGeneration;
   }
 
   resolveWebviewView(view) {
+    // A provider registered by a predecessor activation can remain callable
+    // until VS Code drains that activation's subscriptions. It must not replace
+    // the successor's view timer or install live routes into a retired webview.
+    if (!isCurrentActivation(this.generation)) return;
     this.view = view;
+    let sessionsTimer = null;
     view.webview.options = { enableScripts: true };
     view.webview.html = this._html(view.webview);
 
     view.webview.onDidReceiveMessage((msg) => {
+      if (!isCurrentActivation(this.generation) || this.view !== view) return;
       switch (msg?.type) {
         case 'optimizePermissions': vscode.commands.executeCommand('permission-wildcarding.optimizePermissions'); break;
         case 'viewPermissions': vscode.commands.executeCommand('permission-wildcarding.viewPermissions', msg.selection); break;
@@ -5743,17 +5750,28 @@ class WildcardingViewProvider {
       // callback must not clear the replacement's timer.
       if (this.view === view) {
         this.view = null;
-        clearInterval(agentSessionsTimer);
-        agentSessionsTimer = null;
+        // The timer slot is shared across provider instances. A predecessor's
+        // late disposal must not clear the handle installed by its successor.
+        if (isCurrentActivation(this.generation) && agentSessionsTimer === sessionsTimer) {
+          clearInterval(sessionsTimer);
+          agentSessionsTimer = null;
+        }
       }
     });
 
-    view.onDidChangeVisibility(() => { if (view.visible) this.refresh(); });
+    view.onDidChangeVisibility(() => {
+      if (isCurrentActivation(this.generation) && this.view === view && view.visible) this.refresh();
+    });
     // The Agent sessions card's minute tick (lookForAgentSessions), for this view only. A look
     // pushes only on a change, and nothing is pushed to a hidden view (_push).
     clearInterval(agentSessionsTimer);
-    agentSessionsTimer = setInterval(() => { if (this.view === view && view.visible !== false) lookForAgentSessions({ tick: true }); },
+    sessionsTimer = setInterval(() => {
+      if (isCurrentActivation(this.generation) && this.view === view && view.visible !== false) {
+        lookForAgentSessions({ tick: true });
+      }
+    },
       AGENT_SESSIONS_TICK_MS);
+    agentSessionsTimer = sessionsTimer;
     if (typeof agentSessionsTimer?.unref === 'function') agentSessionsTimer.unref();
     this.refresh();
   }
@@ -5768,7 +5786,7 @@ class WildcardingViewProvider {
     // Before the timer, not inside it: nothing to push means nothing to schedule,
     // and this is the guard that keeps a collapsed sidebar (the view is disposed
     // on hide) from doing the whole work-up on every background event.
-    if (!this.view) return;
+    if (!isCurrentActivation(this.generation) || !this.view) return;
     clearTimeout(dashboardBounce);
     dashboardBounce = setTimeout(() => this._push(), DASHBOARD_BOUNCE_MS);
   }
@@ -5777,7 +5795,7 @@ class WildcardingViewProvider {
   // with refresh(): an active-session minute tick is already rate-limited, and a
   // full push would synchronously rebuild every unrelated dashboard card.
   refreshSessions() {
-    if (deactivated || !this.view || this.view.visible === false) return;
+    if (!isCurrentActivation(this.generation) || !this.view || this.view.visible === false) return;
     try {
       Promise.resolve(this.view.webview.postMessage(
         { type: 'sessions', agentSessions: agentSessionsCardData(), lastRun }
@@ -5788,7 +5806,7 @@ class WildcardingViewProvider {
   // Scan start changes only the in-progress affordance. Completion takes the full
   // refresh path because the worker may have changed candidates and policy files.
   refreshAutoLearnBusy(busy = autoLearnBusy) {
-    if (deactivated || !this.view || this.view.visible === false) return;
+    if (!isCurrentActivation(this.generation) || !this.view || this.view.visible === false) return;
     try {
       Promise.resolve(this.view.webview.postMessage(
         { type: 'autoLearnBusy', busy: busy === true }
@@ -5825,7 +5843,7 @@ class WildcardingViewProvider {
     // WebviewView API surfaces as a TypeError rather than a silent pass:
     // reading a missing property is not a TypeError. Only an explicit `false`
     // means hidden.
-    if (deactivated || !this.view || this.view.visible === false) return;
+    if (!isCurrentActivation(this.generation) || !this.view || this.view.visible === false) return;
     // ONE read of settings.json per push, not two. This used to be `readSettings()` — a
     // readFileSync plus a JSON.parse — with `readSettingsState()` taking the same file
     // again for the three-state pill, eleven lines below the note explaining that

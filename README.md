@@ -8,6 +8,11 @@ For Claude Code it watches `~/.claude/settings.json` and generalizes individual
 approvals into command families. Auto Learn reads Claude Code and Codex history
 and emits policy in each agent's native format.
 
+**Version 1.10.2 spaces out automatic history scans.** By default, Auto Learn waits for
+2 minutes of quiet after the last transcript change. A separate timer checks for missed
+changes every 15 minutes. Existing timing settings take precedence. Use **Scan now**
+to check new history on demand.
+
 **Version 1.10.1 reduces background work while agents are busy.** Session updates
 refresh just the Agent sessions card, hidden scans skip building the review list,
 and editor windows share rule-use recounts. Turn off Auto Learn to pause scheduled
@@ -114,7 +119,7 @@ extension too:
 
 ```bash
 npm run package                                   # builds the .vsix
-code --install-extension ai-acolyte-v1101.vsix
+code --install-extension ai-acolyte-v1102.vsix
 ```
 
 Name the version rather than globbing it. Old builds accumulate in the repo root, they

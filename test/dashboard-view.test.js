@@ -2089,7 +2089,7 @@ test('an already-optimal list takes no policy lock at all', async (t) => {
   //
   // The cycle is 3.4-3.7 ms (46% of it one fsyncSync), but the milliseconds are
   // the smaller half. The real cost was CONTENTION: Auto Learn takes this same
-  // lock, is on by default, scans every 5 minutes plus a 20-second debounce on
+  // lock, is on by default, and scans periodically and after a quiet period on
   // the highest-frequency watcher in the extension, and its scan() holds the lock
   // across the entire transcript corpus read. runWildcarding's own 20-deep
   // retry budget with a 1500 ms backoff is the evidence that race was observed.

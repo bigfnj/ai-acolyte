@@ -46,7 +46,7 @@ while the install is not current and a compile can run (with no DevToolbox venv 
 instead). The whole card is hidden while `memory.enabled` is off; the
 open threads keep running, and the palette command still reaches them.
 
-Version **1.10.1** supports Codex history-based learning, reviewed rule changes, recovery,
+Version **1.10.2** supports Codex history-based learning, reviewed rule changes, recovery,
 MCP approvals, instruction guidance and native memory workflows. Real-editor and fresh
 Codex runtime checks verify the documented outcomes. Coverage remains scoped to the
 tested CLI, platform, policy syntax and tool shapes; the feature-by-feature acceptance
@@ -263,14 +263,17 @@ not activate it: review the exact definition in Codex `/hooks`
 per-tool timing. Reviewed rules, MCP approval/Undo and hook controls have staged real-editor
 and fresh-runtime evidence in the compatibility document.
 
-The other Auto Learn settings are `permissionWildcarding.autoLearn.enabled` (default
-**true**), `permissionWildcarding.autoLearn.intervalMinutes` (default **5**),
-`permissionWildcarding.autoLearn.debounceSeconds` (default **20** — the quiet window a
-watcher-driven scan waits out, so a burst of transcript writes coalesces into one scan),
-`permissionWildcarding.autoLearn.codexExecutable` (default `codex`), and
-`permissionWildcarding.autoLearn.workerTimeoutSeconds` (default **300**, `0` disables it —
-how long one worker operation may run before the extension stops waiting). The full list of
-all 20 settings is at the end of this file.
+`permissionWildcarding.autoLearn.enabled` (default **true**) turns on background scans.
+Each transcript change restarts the quiet period set by
+`permissionWildcarding.autoLearn.debounceSeconds` (default **120** seconds). A separate
+timer checks for missed changes at `permissionWildcarding.autoLearn.intervalMinutes`
+(default **15** minutes), even if transcripts are still changing. Timing values you set in
+VS Code take precedence over these defaults.
+
+`permissionWildcarding.autoLearn.codexExecutable` (default `codex`) selects the Codex CLI.
+`permissionWildcarding.autoLearn.workerTimeoutSeconds` (default **300** seconds) limits
+how long the extension waits for one worker operation. Set it to `0` to disable the timeout.
+The full list of all 20 settings is at the end of this file.
 
 **AI Acolyte: Toggle Auto Learn**, and the card's **Turn on** / **Turn off** button, switch
 `autoLearn.enabled` in your user settings. Off stops the extension's background scans; **Scan
@@ -637,8 +640,8 @@ the Acolyte output channel says so once per window. With no user setting, the de
 | `autoLearn.enabled` | `true` | The extension's background scans of history. **Toggle Auto Learn** and the card's button switch it in user settings. A workspace may only make it stricter: it can turn Auto Learn off, never on when your user setting has it off |
 | `autoLearn.mode` | `"recommend"` | `observe` / `recommend` / `auto-safe`. A workspace may only make it stricter: a workspace or folder value can lower the mode, and one above your user setting is ignored |
 | `autoLearn.successThreshold` | `3` | Confirmed successes before an auto-safe candidate applies. A workspace may only make it stricter: it can raise the threshold, never lower it below your user setting |
-| `autoLearn.intervalMinutes` | `5` | Periodic reconcile, the backstop for missed watcher events |
-| `autoLearn.debounceSeconds` | `20` | Quiet window a watcher-driven scan waits out |
+| `autoLearn.intervalMinutes` | `15` | Minutes between periodic checks for missed changes |
+| `autoLearn.debounceSeconds` | `120` | Seconds of quiet after the last transcript change before the watcher starts a scan |
 | `autoLearn.codexScope` | `"user"` | `user` / `off` — where generated Codex rules land. `workspace` was withdrawn. A workspace may only make it stricter: it can turn export `off`, never back to `user` when your user setting says `off` |
 | `autoLearn.codexExecutable` | `"codex"` | Codex CLI the extension runs (`execpolicy check`, `--version`, `app-server`). Machine-scoped: a workspace value is ignored |
 | `autoLearn.workerTimeoutSeconds` | `300` | Seconds one worker operation may run before the extension stops waiting; `0` disables. Machine-scoped: a workspace value is ignored |

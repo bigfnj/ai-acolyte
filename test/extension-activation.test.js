@@ -336,7 +336,7 @@ test('extension activates with mocked VS Code and deactivates without live polic
   const commands = new Map();
   const watchers = [];
   const warnings = [];
-  let autoLearnEnabled = true;
+  const settings = { 'autoLearn.enabled': true };
   let configReads = 0;
   let configurationHandler;
   const vscode = {
@@ -374,7 +374,7 @@ test('extension activates with mocked VS Code and deactivates without live polic
       getConfiguration() {
         configReads++;
         return {
-          get: (key, fallback) => key === 'autoLearn.enabled' ? autoLearnEnabled : fallback,
+          get: (key, fallback) => settings[key] ?? fallback,
           inspect: () => ({}), update: async () => {},
         };
       },
@@ -401,9 +401,14 @@ test('extension activates with mocked VS Code and deactivates without live polic
   const realSetTimeout = global.setTimeout;
   const realSetInterval = global.setInterval;
   const realClearInterval = global.clearInterval;
-  global.setTimeout = (...args) => { timers.timeouts += 1; return realSetTimeout(...args); };
+  global.setTimeout = (...args) => {
+    timers.timeouts += 1;
+    timers.lastTimeoutMs = args[1];
+    return realSetTimeout(...args);
+  };
   global.setInterval = (...args) => {
     timers.intervals += 1;
+    timers.lastIntervalMs = args[1];
     const handle = realSetInterval(...args);
     if (typeof handle?.unref === 'function') handle.unref();
     return handle;
@@ -442,16 +447,10 @@ test('extension activates with mocked VS Code and deactivates without live polic
     assert.ok(watchers.length >= 3);
     // The autoLearn configuration listener, asserted on what it DOES.
     //
-    // This was `assert.doesNotThrow(...)`, which is not a test of this handler.
-    // Two mutations lived under it. Emptying the handler body throws nothing —
-    // and that is verbatim the defect the comment beside the gates/memory
-    // listeners in registerLocalWatchers records having already shipped once:
-    // the setting changes, nothing happens until a window reload. Swapping the
-    // registration order of registerLocalWatchers and registerAutoLearnWatchers
-    // throws nothing either, because `configurationHandler` is ONE variable and
-    // keeps only the last registration — the assertion would then have been
-    // calling the localDrain handler, which is a total no-op for an autoLearn
-    // event.
+    // A no-op listener once left changed settings inactive until reload. The mock
+    // keeps only the last registered listener, so recording the timers also catches
+    // a registration-order change that leaves the localDrain handler here. Neither
+    // mutation throws when the configuration event is delivered.
     const armed = { ...timers };
     configurationHandler({
       affectsConfiguration: (name) => name === 'permissionWildcarding.autoLearn',
@@ -471,12 +470,13 @@ test('extension activates with mocked VS Code and deactivates without live polic
     historyWatcher.change();
     assert.equal(configReads, readsBeforeAppend, 'a transcript append uses the configured debounce without rereading settings');
     assert.equal(timers.timeouts, timersBeforeAppend + 1);
+    assertScanTiming(timers, settings, configurationHandler, historyWatcher);
 
     // Then that it RE-READS the setting rather than reusing what activate() saw.
     // Switching Auto Learn off has to stop the periodic scan; a handler that
     // ignored the event would leave a 5-minute timer scanning history for a
     // feature the user just turned off.
-    autoLearnEnabled = false;
+    settings['autoLearn.enabled'] = false;
     const disabled = { ...timers };
     configurationHandler({
       affectsConfiguration: (name) => name === 'permissionWildcarding.autoLearn',
@@ -732,3 +732,23 @@ test('activation does not leak channels, watchers or timers', async () => {
     fs.rmSync(tempHome, { recursive: true, force: true });
   }
 });
+
+function assertScanTiming(timers, settings, configurationHandler, historyWatcher) {
+  const properties = require('../vscode-extension/package.json').contributes.configuration.properties;
+  assert.equal(properties['permissionWildcarding.autoLearn.intervalMinutes'].default, 15);
+  assert.equal(properties['permissionWildcarding.autoLearn.debounceSeconds'].default, 120);
+  assert.equal(timers.lastIntervalMs, 15 * 60 * 1000, 'default periodic scan runs every 15 minutes');
+  assert.equal(timers.lastTimeoutMs, 120 * 1000, 'default transcript scan waits for two quiet minutes');
+
+  // Explicit settings still select the previous cadence after a configuration change.
+  settings['autoLearn.intervalMinutes'] = 5;
+  settings['autoLearn.debounceSeconds'] = 20;
+  configurationHandler({ affectsConfiguration: (name) => name === 'permissionWildcarding.autoLearn' });
+  assert.equal(timers.lastIntervalMs, 5 * 60 * 1000);
+  const intervalsBeforeAppend = timers.intervals;
+  const clearedBeforeAppend = timers.intervalsCleared;
+  historyWatcher.change();
+  assert.equal(timers.lastTimeoutMs, 20 * 1000);
+  assert.equal(timers.intervals, intervalsBeforeAppend, 'a transcript append leaves the periodic schedule in place');
+  assert.equal(timers.intervalsCleared, clearedBeforeAppend);
+}

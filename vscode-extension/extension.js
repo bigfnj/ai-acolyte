@@ -1455,8 +1455,8 @@ function autoLearnConfig() {
     enabled: tightenOnlySetting(cfg, 'autoLearn.enabled').value,
     mode,
     threshold: tightenOnlySetting(cfg, 'autoLearn.successThreshold').value,
-    intervalMinutes: Math.max(1, Number(cfg.get('autoLearn.intervalMinutes', 5)) || 5),
-    debounceSeconds: Math.max(1, Number(cfg.get('autoLearn.debounceSeconds', 20)) || 20),
+    intervalMinutes: Math.max(1, Number(cfg.get('autoLearn.intervalMinutes')) || 15),
+    debounceSeconds: Math.max(1, Number(cfg.get('autoLearn.debounceSeconds')) || 120),
     codexScope,
     codexRulesPath,
     codexExecutable: codexExecutableSetting(cfg),
@@ -2926,7 +2926,7 @@ function scheduleAutoLearn(delay) {
 
 function resetAutoLearnTimer() {
   // Before the clear as well as the arm: a torn-down host must not leave a
-  // 5-minute interval behind, and must not clear a SUCCESSOR's either.
+  // periodic scan behind, and must not clear a SUCCESSOR's either.
   if (deactivated) return;
   clearInterval(autoLearnTimer);
   const cfg = autoLearnConfig();
@@ -4057,8 +4057,8 @@ function runWildcarding(manual = false) {
   //
   // The lock cycle is 3.4-3.7 ms of file operations (46% of it a single
   // fsyncSync), but milliseconds are the smaller half of the argument. The real
-  // win is CONTENTION. Auto Learn is on by default, scans every 5 minutes plus a
-  // 20-second debounce on the highest-frequency watcher in this extension, and its
+  // win is CONTENTION. Auto Learn scans on a timer and after a quiet period on
+  // the highest-frequency watcher in this extension. Each
   // scan() holds this same lock across the ENTIRE transcript corpus read. The
   // 20-deep `lockedRetries` budget with a 1500 ms backoff below — up to ~30
   // seconds of deferral — is evidence that this race was observed, not predicted.

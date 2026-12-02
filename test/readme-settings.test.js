@@ -85,7 +85,7 @@ test('a row says "Machine-scoped" exactly when the manifest scopes the setting t
 });
 
 test('the defaults the Auto Learn paragraph spells out are the manifest\'s', () => {
-  // "`permissionWildcarding.autoLearn.intervalMinutes` (default **5**" and "(default `codex`)".
+  // "`permissionWildcarding.autoLearn.intervalMinutes` (default **15**" and "(default `codex`)".
   // A sentence may wrap anywhere, so the spaces match any whitespace.
   const stated = [...readme.matchAll(/`permissionWildcarding\.([\w.]+)`\s+\(default\s+(?:\*\*([^*]+)\*\*|`([^`]+)`)/g)]
     .map((m) => ({ key: m[1], said: m[2] ?? m[3] }));

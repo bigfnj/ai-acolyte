@@ -10,6 +10,11 @@ refuted claims, retracted figures, measurement hazards and standing decisions.
 
 Anything measured says so and names the date. Anything unverified says that too.
 
+**Auto Learn defaults in [1.10.2](https://github.com/bigfnj/ai-acolyte/releases/tag/v1.10.2).**
+The transcript watcher waits for 120 seconds of quiet. The separate periodic check runs every
+15 minutes. The activation regression checks both defaults and an explicit 20-second, 5-minute
+configuration. The toggle tests cover on-demand scans while background scanning is off.
+
 **Released 2026-12-02 as [1.10.1](https://github.com/bigfnj/ai-acolyte/releases/tag/v1.10.1).**
 The tag points to `1d66931`, the merge of [PR #1](https://github.com/bigfnj/ai-acolyte/pull/1).
 All eight CI jobs passed on the [release branch](https://github.com/bigfnj/ai-acolyte/actions/runs/46942860061)

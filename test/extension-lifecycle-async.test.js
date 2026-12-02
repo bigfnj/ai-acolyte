@@ -175,7 +175,7 @@ function harness(tempHome, options = {}) {
   const spawns = [];
   const configListeners = [];
   // Every setInterval the extension arms, so a test can assert that a torn-down
-  // host armed NONE. resetAutoLearnTimer's 5-minute interval is the one that
+  // host armed NONE. resetAutoLearnTimer's periodic scan interval is the one that
   // matters: armed after deactivate() cleared the handle, nothing ever clears it.
   const intervals = [];
   // Every worker the extension asks for, so a test can assert that one was NOT
@@ -1442,7 +1442,7 @@ test('a configuration change after teardown does not rewrite the instruction fil
 test('a configuration change after teardown arms no Auto Learn timer', TEST_TIMEOUT, async (t) => {
   // scheduleAutoLearn and resetAutoLearnTimer were the two schedulers the guard
   // pass missed. resetAutoLearnTimer is the worse of the two: it arms a
-  // 5-minute setInterval, and one armed after deactivate() has cleared the
+  // periodic interval, and one armed after deactivate() has cleared the
   // handle is never cleared by anything. Each tick then bumps
   // autoLearnFailureCount and autoLearnNextRetryAt, driving the retry backoff to
   // its 60-minute ceiling, so a same-realm re-activate inherits an Auto Learn

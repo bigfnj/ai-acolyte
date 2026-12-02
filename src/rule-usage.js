@@ -64,6 +64,25 @@ function allowFingerprint(allow) {
   return crypto.createHash('sha256').update(keys.join('\n'), 'utf8').digest('hex').slice(0, 24);
 }
 
+// The identity of every rule that can change a usage count. The allow list alone is not enough:
+// removing an ask or deny can turn a formerly blocked call into use of an unchanged allow rule.
+// Keep each policy bucket distinct. In particular, file observations carry a managedRule verdict
+// that has no user-policy counterpart, so moving identical text between managed and user scope can
+// change credit even when the union of blockers is unchanged. Like allowFingerprint, this stores
+// only hashes of normalized rules and is order- and duplicate-insensitive.
+function ruleUsageFingerprint(options = {}) {
+  const keys = (rules) => [...new Set((Array.isArray(rules) ? rules : [])
+    .filter((rule) => typeof rule === 'string').map(ruleKey))].sort();
+  const identity = {
+    allow: keys(options.allow),
+    deny: keys(options.deny),
+    ask: keys(options.ask),
+    managedDeny: keys(options.managedDeny),
+    managedAsk: keys(options.managedAsk),
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(identity), 'utf8').digest('hex').slice(0, 24);
+}
+
 function ruleTool(rule) {
   const text = String(rule).trim();
   if (text.startsWith('mcp__')) return 'mcp';
@@ -262,6 +281,7 @@ function analyzeRuleUsage(options) {
     computedAt: options.now || new Date().toISOString(),
     since, files: (options.files || []).length, calls, errors, unreadable,
     allowFingerprint: allowFingerprint(allow),
+    policyFingerprint: ruleUsageFingerprint(options),
     rules,
   };
 }
@@ -271,25 +291,41 @@ function analyzeRuleUsage(options) {
 // throws, because counting against no rules would report every rule as uncounted. An unreadable
 // managed policy does not: its deny and ask rules are left out, which can only credit MORE calls
 // (never offer a used rule for deletion), and the result says it ran without them.
-function countRuleUsage(options = {}) {
+function readRuleUsageInputs(options = {}) {
   const home = options.home || os.homedir();
   const settingsPath = options.settingsPath || path.join(home, '.claude', 'settings.json');
-  const projectsDir = options.projectsDir || path.join(home, '.claude', 'projects');
   const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8').replace(/^\uFEFF/, ''));
   const permissions = settings && typeof settings.permissions === 'object' && settings.permissions ? settings.permissions : {};
   const strings = (list) => (Array.isArray(list) ? list.filter((rule) => typeof rule === 'string') : []);
   const policy = readPolicy({ home, policyPath: options.policyPath });
+  return {
+    allow: strings(permissions.allow), deny: strings(permissions.deny), ask: strings(permissions.ask),
+    managedDeny: policy.raw.deny, managedAsk: policy.raw.ask,
+    managedPolicy: policy.unreadable ? 'unreadable' : policy.present ? 'present' : 'absent',
+  };
+}
+
+function currentRuleUsageFingerprint(options = {}) {
+  return ruleUsageFingerprint(readRuleUsageInputs(options));
+}
+
+function countRuleUsageFromInputs(options, inputs) {
+  const home = options.home || os.homedir();
+  const projectsDir = options.projectsDir || path.join(home, '.claude', 'projects');
   const { scanHistoryFiles, listTranscriptFiles } = require('./history-adapters');
   const files = listTranscriptFiles({ claudeRoots: [projectsDir], requireComplete: true }).map((entry) => entry.path);
   return {
     ...analyzeRuleUsage({
-      allow: strings(permissions.allow), deny: strings(permissions.deny), ask: strings(permissions.ask),
-      managedDeny: policy.raw.deny, managedAsk: policy.raw.ask,
+      ...inputs,
       files, scanner: options.scanner || scanHistoryFiles, now: options.now,
       ...(Number.isFinite(options.ingestBytes) ? { ingestBytes: options.ingestBytes } : {}),
     }),
-    managedPolicy: policy.unreadable ? 'unreadable' : policy.present ? 'present' : 'absent',
+    managedPolicy: inputs.managedPolicy,
   };
+}
+
+function countRuleUsage(options = {}) {
+  return countRuleUsageFromInputs(options, readRuleUsageInputs(options));
 }
 
 // Days with no use before the card calls it out. A rule with no use found at all is listed
@@ -301,7 +337,8 @@ const STALE_DAYS = 30;
 //   noUse      tracked rules the result counted and found no use for
 //   untracked  rules no call can credit (src above: trackedRule)
 //   notCounted tracked rules added since the result was computed
-function summarizeRuleUsage(allow, saved, { now = Date.now() } = {}) {
+function summarizeRuleUsage(allow, saved, options = {}) {
+  const now = Number.isFinite(options.now) ? options.now : Date.now();
   const list = [...new Set((Array.isArray(allow) ? allow : []).filter((rule) => typeof rule === 'string'))];
   const empty = { counted: false, used: 0, noUse: 0, untracked: 0, notCounted: 0, total: list.length };
   if (!authoritativeRuleUsage(saved, now)) return empty;
@@ -330,7 +367,9 @@ function summarizeRuleUsage(allow, saved, { now = Date.now() } = {}) {
     since: typeof saved.since === 'string' ? saved.since : null,
     calls: Number.isFinite(saved.calls) ? saved.calls : 0,
     errors: Number.isFinite(saved.errors) ? saved.errors : 0,
-    current: saved.allowFingerprint === allowFingerprint(list),
+    current: Object.prototype.hasOwnProperty.call(options, 'policyFingerprint')
+      ? saved.policyFingerprint === options.policyFingerprint
+      : saved.allowFingerprint === allowFingerprint(list),
     top: top.slice(0, 5),
     noUseRules: noUseRules.sort(),
   };
@@ -355,18 +394,52 @@ function ruleUsageLockPath(home) {
   return path.join(home, '.claude', 'wildcarding', 'rule-usage.lock');
 }
 
-const DEFAULT_RULE_USAGE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-const RULE_USAGE_BUSY_MESSAGE = 'Rule usage is already being counted in another window.';
-
-function readAllowList(settingsPath) {
-  const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8').replace(/^\uFEFF/, ''));
-  const allow = settings?.permissions?.allow;
-  return Array.isArray(allow) ? allow.filter((rule) => typeof rule === 'string') : [];
+function ruleUsageIncompletePath(home) {
+  return path.join(home, '.claude', 'wildcarding', 'rule-usage-incomplete.json');
 }
+
+const DEFAULT_RULE_USAGE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const RULE_USAGE_LEASE_MS = 60 * 60 * 1000;
 
 function readSavedRuleUsage(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch { return null; }
+}
+
+function matchingRuleUsageIncomplete(marker, fingerprint) {
+  return !!marker && marker.version === 1 && marker.policyFingerprint === fingerprint &&
+    typeof marker.failedAt === 'string' && Number.isFinite(Date.parse(marker.failedAt));
+}
+
+function activeRuleUsageIncomplete(marker, fingerprint, options = {}) {
+  if (!matchingRuleUsageIncomplete(marker, fingerprint)) return false;
+  const at = Date.parse(marker.failedAt);
+  const now = Number.isFinite(options.now) ? options.now : Date.now();
+  const backoffMs = Number.isFinite(options.backoffMs)
+    ? Math.max(0, options.backoffMs) : DEFAULT_RULE_USAGE_MAX_AGE_MS;
+  return at <= now && now - at < backoffMs;
+}
+
+function clearRuleUsageIncomplete(file, fingerprint) {
+  const marker = readSavedRuleUsage(file);
+  if (marker?.policyFingerprint !== fingerprint) return;
+  try { fs.unlinkSync(file); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+}
+
+function writeRuleUsageIncomplete(file, fingerprint, reason, options = {}) {
+  const marker = {
+    version: 1,
+    policyFingerprint: fingerprint,
+    failedAt: new Date(Number.isFinite(options.now) ? options.now : Date.now()).toISOString(),
+    reason: reason === 'incomplete' ? 'incomplete' : 'error',
+  };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  writeFileAtomicSync(file, `${JSON.stringify(marker)}\n`, { inPlaceFallback: false });
+}
+
+function validPolicyFingerprint(value) {
+  return typeof value === 'string' && /^[0-9a-f]{24}$/.test(value);
 }
 
 // An incomplete history pass cannot safely say a rule has no use. Both completeness counters are
@@ -408,11 +481,11 @@ function authoritativeRuleUsageHeader(result, now = Date.now()) {
 
 function freshRuleUsage(saved, fingerprint, options = {}) {
   const now = Number.isFinite(options.now) ? options.now : Date.now();
-  if (!authoritativeRuleUsage(saved, now) || saved.allowFingerprint !== fingerprint) return false;
+  if (!authoritativeRuleUsage(saved, now) || saved.policyFingerprint !== fingerprint) return false;
   const at = Date.parse(saved.computedAt);
   const maxAgeMs = Number.isFinite(options.maxAgeMs)
     ? Math.max(0, options.maxAgeMs) : DEFAULT_RULE_USAGE_MAX_AGE_MS;
-  return Number.isFinite(at) && at <= now && now - at <= maxAgeMs;
+  return now - at <= maxAgeMs;
 }
 
 function incompleteRuleUsageError(result) {
@@ -424,20 +497,22 @@ function incompleteRuleUsageError(result) {
 }
 
 // Called on the host thread while its dedicated recount lease is still held. Re-read the live
-// allow list after the worker answers: a pass over yesterday's rules must never replace a current
+// live policy after the worker answers: a pass over yesterday's rules must never replace a current
 // cache. A newer complete cache also wins over a late answer. Publication uses the shared atomic
 // writer with its in-place fallback disabled, so readers see the old complete JSON or the new
 // complete JSON, never a truncated midpoint.
 function publishRuleUsage(result, options) {
   const now = Number.isFinite(options.now) ? options.now : Date.now();
   if (!authoritativeRuleUsage(result, now)) throw incompleteRuleUsageError(result);
-  const fingerprint = allowFingerprint(readAllowList(options.settingsPath));
-  if (result.allowFingerprint !== fingerprint) return 'stale';
+  const inputs = readRuleUsageInputs(options);
+  const fingerprint = ruleUsageFingerprint(inputs);
+  if (result.allowFingerprint !== allowFingerprint(inputs.allow) ||
+      result.policyFingerprint !== fingerprint) return 'stale';
   const saved = readSavedRuleUsage(options.resultPath);
-  if (authoritativeRuleUsage(saved, now) && saved.allowFingerprint === fingerprint) {
+  if (authoritativeRuleUsage(saved, now) && saved.policyFingerprint === fingerprint) {
     const savedAt = Date.parse(saved.computedAt);
     const resultAt = Date.parse(result.computedAt);
-    if (Number.isFinite(savedAt) && (!Number.isFinite(resultAt) || savedAt > resultAt)) return 'superseded';
+    if (savedAt > resultAt) return 'superseded';
   }
   fs.mkdirSync(path.dirname(options.resultPath), { recursive: true });
   writeFileAtomicSync(options.resultPath, `${JSON.stringify(result)}\n`, { inPlaceFallback: false });
@@ -462,16 +537,18 @@ function failedCount(error) {
 // extension is not enough. A dedicated cross-process lease surrounds the worker and publication.
 // It is deliberately NOT the policy-writer lock: settings writes remain available during the
 // long read-only pass, and the new fingerprint check above discards a result if one changed the
-// allow list. The HOST owns the lease, so terminating a worker while the host survives releases
-// it immediately instead of leaving a lock naming the still-live host pid.
+// allow or blocking policy. The HOST owns the lease, so terminating a worker while the host
+// survives releases it immediately instead of leaving a lock naming the still-live host pid.
 const TASK = 'aiAcolyteRuleUsage';
 function countOffThread(options = {}, dependencies = {}) {
   const { Worker } = require('node:worker_threads');
   const home = options.home || os.homedir();
   const settingsPath = options.settingsPath || path.join(home, '.claude', 'settings.json');
   const resultPath = options.resultPath || ruleUsagePath(home);
-  const lockPath = options.lockPath || ruleUsageLockPath(home);
-  const lock = createPolicyLock({ lockPath, busyMessage: () => RULE_USAGE_BUSY_MESSAGE });
+  const incompletePath = options.incompletePath || ruleUsageIncompletePath(home);
+  const lock = createPolicyLock({
+    lockPath: ruleUsageLockPath(home), staleMs: RULE_USAGE_LEASE_MS, reclaimLiveWhenStale: true,
+  });
   let lease;
   try { lease = lock.acquire(); }
   catch (error) {
@@ -482,10 +559,23 @@ function countOffThread(options = {}, dependencies = {}) {
   // A different window may have finished between the timer's cheap first check and this lease.
   // Re-read both inputs only after exclusion, then skip the duplicate pass while still making a
   // forced palette/card count bypass freshness (but never exclusion).
+  let fingerprint;
   try {
-    const fingerprint = allowFingerprint(readAllowList(settingsPath));
+    fingerprint = currentRuleUsageFingerprint({
+      home, settingsPath, policyPath: options.policyPath,
+    });
+    const marker = readSavedRuleUsage(incompletePath);
+    if (marker?.policyFingerprint && marker.policyFingerprint !== fingerprint) {
+      clearRuleUsageIncomplete(incompletePath, marker.policyFingerprint);
+    }
+    if (!options.force && activeRuleUsageIncomplete(marker, fingerprint, {
+      now: options.nowMs, backoffMs: options.incompleteBackoffMs,
+    })) {
+      lease.release();
+      return stoppedCount('incomplete-backoff');
+    }
     const saved = readSavedRuleUsage(resultPath);
-    if (!options.force && freshRuleUsage(saved, fingerprint, {
+    if (!options.force && marker?.policyFingerprint !== fingerprint && freshRuleUsage(saved, fingerprint, {
       now: options.nowMs,
       maxAgeMs: options.maxAgeMs,
     })) {
@@ -498,20 +588,46 @@ function countOffThread(options = {}, dependencies = {}) {
   }
 
   const workerOptions = { ...options, home, settingsPath };
-  for (const key of ['force', 'resultPath', 'lockPath', 'maxAgeMs', 'nowMs']) delete workerOptions[key];
-  let worker = null;
-  let rejectNow = () => {};
+  for (const key of ['force', 'resultPath', 'incompletePath', 'incompleteBackoffMs', 'maxAgeMs', 'nowMs']) delete workerOptions[key];
+  let terminate = () => {};
   let outcome = 'running';
   const promise = new Promise((resolve, reject) => {
+    let worker;
     let settled = false;
+    let renewal;
+    function stopWorker() {
+      try { worker?.terminate()?.catch(() => {}); } catch { /* already gone */ }
+    }
     const settle = (fn, value, nextOutcome) => {
       if (settled) return;
       settled = true;
       outcome = nextOutcome;
+      if (renewal) clearInterval(renewal);
       lease.release();
       fn(value);
     };
-    rejectNow = (error, nextOutcome = 'error') => settle(reject, error, nextOutcome);
+    const rejectNow = (error, nextOutcome, failedFingerprint = null) => {
+      if (settled) return;
+      // A shared marker belongs to the policy the worker actually read. The
+      // host's pre-spawn fingerprint may be stale by the time that read begins;
+      // an unknown-identity crash must not suppress an unrelated live cache.
+      if (nextOutcome !== 'terminated' && validPolicyFingerprint(failedFingerprint)) {
+        try {
+          if (!lease.renew()) { settle(resolve, null, 'lease-lost'); return; }
+          const liveFingerprint = currentRuleUsageFingerprint({
+            home, settingsPath, policyPath: options.policyPath,
+          });
+          if (liveFingerprint !== failedFingerprint) {
+            settle(resolve, null, 'stale');
+            return;
+          }
+          writeRuleUsageIncomplete(incompletePath, failedFingerprint, nextOutcome, { now: options.nowMs });
+        } catch (markerError) {
+          error = new Error(`${error.message}. Recording the failed count also failed: ${markerError.message}`, { cause: error });
+        }
+      }
+      settle(reject, error, nextOutcome);
+    };
     try {
       if (dependencies.Worker) {
         worker = new dependencies.Worker(__filename,
@@ -523,31 +639,55 @@ function countOffThread(options = {}, dependencies = {}) {
       rejectNow(error, 'worker-error');
       return;
     }
+    // Only a running pass renews. An abandoned lock can expire even if Windows
+    // reuses its pid, while a genuinely slow host can keep counting past an hour.
+    renewal = setInterval(() => {
+      try {
+        if (lease.renew()) return;
+      } catch { return; } // A transient sharing error can clear before publication.
+      settle(resolve, null, 'lease-lost');
+      stopWorker();
+    }, RULE_USAGE_LEASE_MS / 4);
+    renewal.unref();
     worker.once('message', (message) => {
       // terminate(), error, and exit release the lease. A message already queued behind one of
       // them must not publish after ownership is gone, even though settle() itself is idempotent.
       if (settled) return;
       if (!message || !Object.prototype.hasOwnProperty.call(message, 'result')) {
-        rejectNow(new Error(String(message?.error || 'no answer')), 'worker-error');
+        rejectNow(new Error(String(message?.error || 'no answer')), 'worker-error', message?.policyFingerprint);
         return;
       }
+      const resultFingerprint = validPolicyFingerprint(message.result?.policyFingerprint)
+        ? message.result.policyFingerprint : null;
       try {
-        const publication = publishRuleUsage(message.result, { settingsPath, resultPath });
+        if (!lease.renew()) {
+          settle(resolve, null, 'lease-lost');
+          return;
+        }
+        const publication = publishRuleUsage(message.result, {
+          home, settingsPath, resultPath, policyPath: options.policyPath,
+        });
+        if (publication !== 'stale') {
+          clearRuleUsageIncomplete(incompletePath, resultFingerprint);
+          if (resultFingerprint !== fingerprint) clearRuleUsageIncomplete(incompletePath, fingerprint);
+        }
         settle(resolve, message.result, publication);
       } catch (error) {
-        rejectNow(error, error?.code === 'RULE_USAGE_INCOMPLETE' ? 'incomplete' : 'publication-error');
+        rejectNow(error, error?.code === 'RULE_USAGE_INCOMPLETE' ? 'incomplete' : 'publication-error', resultFingerprint);
       }
     });
     worker.once('error', (error) => rejectNow(error, 'worker-error'));
     worker.once('exit', (code) => rejectNow(
       new Error(`the rule-usage thread exited ${code} without an answer`), 'worker-error'));
+    terminate = () => {
+      rejectNow(new Error('the rule-usage thread was terminated'), 'terminated');
+      stopWorker();
+    };
   });
   return {
     started: true,
     promise,
-    terminate: () => { try { worker?.terminate(); } catch { /* already gone */ }
-      rejectNow(new Error('the rule-usage thread was terminated'), 'terminated');
-    },
+    terminate,
     get outcome() { return outcome; },
   };
 }
@@ -557,13 +697,21 @@ const { isMainThread, workerData } = require('node:worker_threads');
 if (!isMainThread && workerData && workerData[TASK]) {
   const { parentPort } = require('node:worker_threads');
   let message;
-  try { message = { result: countRuleUsage(workerData[TASK]) }; }
-  catch (error) { message = { error: String((error && error.message) || error) }; }
+  let policyFingerprint = null;
+  try {
+    const inputs = readRuleUsageInputs(workerData[TASK]);
+    policyFingerprint = ruleUsageFingerprint(inputs);
+    message = { result: countRuleUsageFromInputs(workerData[TASK], inputs) };
+  } catch (error) {
+    message = { error: String((error && error.message) || error), policyFingerprint };
+  }
   parentPort.postMessage(message);
 }
 
 module.exports = {
-  ruleKey, allowFingerprint, trackedRule, probesFor, createRuleIndex, creditsFor,
+  ruleKey, allowFingerprint, ruleUsageFingerprint, currentRuleUsageFingerprint,
+  trackedRule, probesFor, createRuleIndex, creditsFor,
   analyzeRuleUsage, countRuleUsage, countOffThread, summarizeRuleUsage, usesOf,
-  freshRuleUsage, ruleUsagePath,
+  freshRuleUsage, matchingRuleUsageIncomplete, activeRuleUsageIncomplete,
+  ruleUsagePath, ruleUsageIncompletePath,
 };

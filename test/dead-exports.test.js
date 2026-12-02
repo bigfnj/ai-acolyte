@@ -128,12 +128,14 @@ const TEST_ONLY = {
   // 2026-10-16. Production enters through countOffThread (the thread runs countRuleUsage
   // inside the module) and summarizeRuleUsage.
   'src/rule-usage.js': {
+    allowFingerprint: 'tests build and compare the privacy-safe identity stored beside each saved result',
     analyzeRuleUsage: 'drives one counting pass with an injected scanner in test/rule-usage.test.js',
     countRuleUsage: 'the thread body, run in-process by test/rule-usage.test.js to hold the index to a full scan',
     createRuleIndex: 'test/rule-usage.test.js holds the index to a full scan of every rule',
     creditsFor: 'pins which rules a counted call credits',
     probesFor: 'pins the probes a call is matched through',
     ruleKey: 'the stable per-rule key the dashboard and picker tests build saved results with',
+    ruleUsageFingerprint: 'coordination and UI fixtures build results for an exact live policy identity',
     trackedRule: 'pins which rules can be credited at all (the card\'s "untracked")',
   },
   'src/agent-sessions.js': {

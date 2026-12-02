@@ -528,6 +528,18 @@ test('automatic refresh cannot reinstall after an explicit removal races with in
   assert.equal(fs.readFileSync(box.base, 'utf8').includes('Changed'), false);
 });
 
+test('automatic native gate lock contention crosses the worker protocol with a distinct code', (t) => {
+  const box = fixture(t); box.write('MEMORY.md', globalGate('- Installed.'));
+  api.setNativeCodexGates(true, { fingerprint: api.inspectNativeCodexGates(box.options).fingerprint }, box.options);
+  const contended = mocked({ './agent-guidance': { ...guidance,
+    withInstructionLock(file, operation, busy) { return busy(`${file} is held by a peer window`); } } });
+  assert.throws(() => contended.refreshNativeCodexGates(box.options), error => {
+    assert.equal(error.code, 'NATIVE_CODEX_GATE_BUSY');
+    assert.match(error.message, /peer window/);
+    return true;
+  });
+});
+
 test('linked instruction parents and private compiled parents are refused before any native gate write', (t) => {
   const box = fixture(t); box.write('MEMORY.md', globalGate('- Keep paths ordinary.'));
   const before = fs.readFileSync(box.base), external = path.join(box.home, 'external-cache');

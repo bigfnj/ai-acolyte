@@ -160,14 +160,14 @@ Codex rule export remains **experimental**. The feature-by-feature acceptance
 matrix and dated evidence are in
 [`docs/codex-compatibility.md`](docs/codex-compatibility.md).
 
-Version 1.6.0 adds **Show Codex rules** (`vscode-extension/extension.js:3238#showCodexRules`).
+Version 1.6.0 adds **Show Codex rules** (`vscode-extension/extension.js:3423#showCodexRules`).
 It lists local rules and confirms removal of a selected literal allow declaration
-("Remove this Codex allow rule?", `vscode-extension/extension.js:5401#showWarningMessage`). Current Auto Learn builds remember removals across
+("Remove this Codex allow rule?", `vscode-extension/extension.js:5608#showWarningMessage`). Current Auto Learn builds remember removals across
 workspaces. Computed policy remains read-only. This feature is included in the
 1.6.0 package; development checks used isolated staging before release preparation.
 
 Version 1.6.0 also adds **Restore Codex rules**
-(`vscode-extension/extension.js:5201#showCodexRestorePicker`). Restore preserves current rules and deliberate
+(`vscode-extension/extension.js:5404#showCodexRestorePicker`). Restore preserves current rules and deliberate
 removals. The retained catalog lives under the user's `.ai-acolyte/backups` directory
 (`src/auto-learn-manager.js:1431#codexBackupPath`). Codex derived guidance has separate policy and run
 evidence (`src/auto-learn-manager.js:1866#derivedFor`); observed runs are not reported as measured
@@ -512,9 +512,13 @@ use found — review".
 - **What it reads:** every Claude transcript on the machine, matched against the rules as
   they are now. It runs in the background, daily and after the list changes, and takes
   about 10 s over 1.9 GB of history.
-- **Recounting:** **Count how often each saved Claude rule is used** recounts at once.
+- **Count how often each saved Claude rule is used** requests a fresh count. Open windows
+  share one pass. If some history is unreadable, automatic attempts for that policy wait
+  up to a day. You can retry immediately after restoring access.
 - **Reviewing:** **review** opens the list filtered to the rules with no use found. Each
-  removal is still confirmed one at a time.
+  removal is still confirmed one at a time. Review requires a complete count for the
+  current allow, ask and deny rules, including managed blockers. If that count becomes
+  stale while the confirmation is open, the extension leaves the rule in place.
 
 "No use found" is not "unused". Sessions that keep no transcript (`claude -p
 --no-session-persistence`, the Agent SDK) are invisible to it, and so is history Claude has
@@ -678,7 +682,7 @@ header sha. One write and one read cover both agents, `compiledForAgents` refuse
 when any section is torn, and an agent the compile gives no gates has its block removed. A corpus
 with no `agents:` key compiles byte for byte as it did before the key was read. Nothing
 here registers a `SessionStart` hook; the one automatic recompile trigger is `gatesCorpusWatchers`
-(`vscode-extension/extension.js:3467#gatesCorpusWatchers`), watching `*.md` in every discovered memory store and
+(`vscode-extension/extension.js:3664#gatesCorpusWatchers`), watching `*.md` in every discovered memory store and
 compiling then installing after a 2 s debounce.
 
 Retiring and restoring a single gate is `recall.py --gates-retire` and `--gates-restore`. They

@@ -4,16 +4,21 @@ const path = require('path');
 const { codexMemorySnapshotVersion } = require('./codexMemorySnapshot');
 
 const SUPERSEDED = Symbol('superseded native gate snapshot');
+const NATIVE_GATE_BUSY_CODE = 'NATIVE_CODEX_GATE_BUSY';
 
 // The installed instruction marker is the opt-in. The worker rechecks it under
 // the instruction locks, including on an automatic refresh queued before Remove.
-function createCodexMemoryGatesUi(vscode, { run, readSnapshot = null, codexHome, refresh = () => {},
-  debounceMs = 300, reconcileMs = 300000 }) {
+function createCodexMemoryGatesUi(vscode, { run, readSnapshot = null, invalidateSnapshot = null,
+  codexHome, refresh = () => {}, debounceMs = 300, reconcileMs = 300000 }) {
+  if (invalidateSnapshot !== null && typeof invalidateSnapshot !== 'function') {
+    throw new TypeError('invalidateSnapshot must be a function');
+  }
   let disposed = false, reviewing = false, active = false, reconcileNeeded = false, timer, interval;
   let tail = Promise.resolve(), status = null, error = null, watchError = null;
   let timerNeedsFreshTarget = false, reconcileFlight = null, requested = 0, completed = 0;
   let pendingSnapshot, pendingFresh = false;
   let targetRevision = 0, targetFreshRequired = false, minimumSnapshotVersion = null;
+  let legacyFreshRequired = false;
   const watchers = [];
   const queue = (task) => {
     const pending = tail.then(() => disposed ? undefined : task());
@@ -23,6 +28,11 @@ function createCodexMemoryGatesUi(vscode, { run, readSnapshot = null, codexHome,
   const publish = () => { if (!disposed) refresh(); };
   const warn = (message) => { if (!disposed) vscode.window.showWarningMessage(`AI Acolyte: ${message}`); };
   const installed = (report) => report?.target?.on || report?.target?.shadowedPaths?.length > 0;
+
+  function invalidatePassiveSnapshot() {
+    if (typeof invalidateSnapshot === 'function') invalidateSnapshot();
+    else legacyFreshRequired = true;
+  }
 
   function accept(report) {
     const root = path.join(codexHome, 'memories');
@@ -59,9 +69,12 @@ function createCodexMemoryGatesUi(vscode, { run, readSnapshot = null, codexHome,
       targetFreshRequired = false;
       return accept(report);
     }
-    // `fresh` is stronger than ordinary sharing: a target event must not join
-    // a corpus read that began before AGENTS.md or the selected home changed.
-    const report = await readSnapshot({ fresh: true });
+    // The production reader is invalidated at event time. An ordinary read can
+    // therefore join a lint read that began after the event, but never a read
+    // that predates it. Standalone callers retain the legacy fresh request.
+    const request = legacyFreshRequired ? { fresh: true } : {};
+    legacyFreshRequired = false;
+    const report = await readSnapshot(request);
     if (revision !== targetRevision) return SUPERSEDED;
     if (report?.nativeGates?.error) throw new Error(report.nativeGates.error);
     const gates = report?.nativeGates;
@@ -99,7 +112,13 @@ function createCodexMemoryGatesUi(vscode, { run, readSnapshot = null, codexHome,
     } catch (failure) {
       if (disposed) return;
       error = failure.message;
-      try { await inspect(); } catch { /* keep the useful refresh failure */ }
+      try {
+        const after = await inspect();
+        // Another window may have completed the same no-op refresh without
+        // changing AGENTS.md, so no watcher event would clear this error. Only
+        // clear contention after inspection proves maintenance is unnecessary.
+        if (failure?.code === NATIVE_GATE_BUSY_CODE && (!installed(after) || after.target.current)) error = null;
+      } catch { /* keep the useful refresh failure */ }
     }
     publish();
   }
@@ -109,9 +128,8 @@ function createCodexMemoryGatesUi(vscode, { run, readSnapshot = null, codexHome,
   // is in flight is represented by the single latest trailing pass. A request
   // without a supplied snapshot wins over a supplied one because an AGENTS.md
   // or home transition must take a fresh target reading.
-  function reconcile(snapshot) {
+  function enqueueReconcile(snapshot, supplied) {
     if (disposed) return Promise.resolve();
-    const supplied = arguments.length > 0;
     if (timer && (!supplied || !timerNeedsFreshTarget)) {
       clearTimeout(timer); timer = null; timerNeedsFreshTarget = false;
     }
@@ -141,15 +159,26 @@ function createCodexMemoryGatesUi(vscode, { run, readSnapshot = null, codexHome,
     return reconcileFlight;
   }
 
-  function schedule(needsFreshTarget = false) {
+  function reconcile(snapshot) {
+    const supplied = arguments.length > 0;
+    if (disposed) return Promise.resolve();
+    if (!supplied) invalidatePassiveSnapshot();
+    return enqueueReconcile(snapshot, supplied);
+  }
+
+  function schedule(needsFreshTarget = false, invalidate = true) {
     if (disposed) return;
+    if (invalidate) invalidatePassiveSnapshot();
     if (needsFreshTarget) {
       targetRevision += 1;
       targetFreshRequired = true;
     }
     clearTimeout(timer);
     timerNeedsFreshTarget = timerNeedsFreshTarget || needsFreshTarget;
-    timer = setTimeout(() => { timer = null; timerNeedsFreshTarget = false; void reconcile(); }, debounceMs);
+    timer = setTimeout(() => {
+      timer = null; timerNeedsFreshTarget = false;
+      void enqueueReconcile(undefined, false);
+    }, debounceMs);
     timer.unref?.();
   }
 
@@ -241,12 +270,15 @@ function createCodexMemoryGatesUi(vscode, { run, readSnapshot = null, codexHome,
     activate() {
       if (disposed || active) return;
       active = true; watch();
-      interval = setInterval(() => { watch(); void reconcile(); }, reconcileMs);
+      // The lint backstop runs on the same cadence and starts the shared corpus
+      // read. Delay this fallback by one debounce window just like activation,
+      // so either interval order coalesces instead of guaranteeing two scans.
+      interval = setInterval(() => { watch(); schedule(false, false); }, reconcileMs);
       interval.unref?.();
       // Give the linter's activation read one debounce window to supply the
       // shared snapshot. Standalone use and a failed/disabled linter still run
       // independently when this timer fires.
-      if (typeof readSnapshot === 'function') schedule();
+      if (typeof readSnapshot === 'function') schedule(false, false);
       else void reconcile();
     },
     dispose() {

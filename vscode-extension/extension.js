@@ -50,7 +50,9 @@ const { createCodexMemorySnapshotReader } = require('./codexMemorySnapshot');
 const { createPermissionActions } = require('./permissionActions');
 const { readCodexPermissionSummary, deadShellApprovals, overBroadShellGrants } = require('./src/permission-summary');
 const {
-  summarizeRuleUsage, countOffThread: countRuleUsageOffThread, ruleUsagePath, freshRuleUsage, allowFingerprint, usesOf,
+  summarizeRuleUsage, countOffThread: countRuleUsageOffThread, ruleUsagePath, freshRuleUsage,
+  currentRuleUsageFingerprint, matchingRuleUsageIncomplete, activeRuleUsageIncomplete,
+  ruleUsageIncompletePath, usesOf,
 } = require('./src/rule-usage');
 const { discoverSessions, sessionsSignature } = require('./src/agent-sessions');
 const { drainLocalSettings, localSettingsPath, LOCAL_RELATIVE } = require('./src/local-settings');
@@ -197,6 +199,9 @@ let deactivated = false;
 // Learn drain so a continuation that resumes after a same-realm re-activate can
 // tell it is no longer the current generation. See the tail of deactivate().
 let activationGeneration = 0;
+function isCurrentActivation(generation) {
+  return !deactivated && generation === activationGeneration;
+}
 
 // The children themselves. execFile returns a ChildProcess and not one of the
 // four call sites retained it, so deactivate could only ever hope they were
@@ -1197,7 +1202,7 @@ function autoSyncRecallIfStale() {
     // Best-effort, but never silent. Three reachable throwers sit inside this try --
     // memoryReport(), recallStatus() and cfg() -- and recording nothing meant the recall
     // index could stop syncing for the life of the window with no trace anywhere.
-    // It also recurs: the startup timer (extension.js:3399#recallSyncTimer) is one-shot, but
+    // It also recurs: the startup timer (extension.js:3594#recallSyncTimer) is one-shot, but
     // memBounce re-enters here on every MEMORY.md write, so a deterministic throw fires again
     // on every trigger and a broken run logged identically to a working one.
     console.error('ai-acolyte: auto recall sync could not run —', err);
@@ -1585,7 +1590,7 @@ function runAutoLearnWorker(operation, ...args) {
 // manager now refuses to carry two names for one function and a test says so.
 //
 // The `?.` and the {} are NOT the same thing and stay: getAutoLearnManager() is nulled
-// for the whole of deactivate() (extension.js:7230#autoLearnManager), so a refresh
+// for the whole of deactivate() (extension.js:7456#autoLearnManager), so a refresh
 // racing a teardown really can arrive here with nothing.
 function managerStatus(manager) {
   return typeof manager?.status === 'function' ? manager.status() : {};
@@ -1770,6 +1775,10 @@ function autoLearnApplicationMessage(summary, verb = 'applied') {
 // Those callers reach it through scanBeforeUserAction(), which waits on a scan that
 // is already running instead of arriving here to be refused by the latch.
 async function runAutoLearnScan(manual = false, userInitiated = false) {
+  if (deactivated) {
+    if (manual || userInitiated) vscode.window.showErrorMessage('Auto Learn scan failed: Auto Learn is deactivating');
+    return null;
+  }
   // Which activation owns this scan. Read BEFORE the first await, for the same
   // reason deactivate() reads it before its drain: everything after the await is
   // racing a possible re-activate. See the `finally` at the bottom of this function.
@@ -1794,9 +1803,11 @@ async function runAutoLearnScan(manual = false, userInitiated = false) {
   // performs a full refresh because candidates, policy and history state may change.
   dashboard?.refreshAutoLearnBusy();
   if (manual) vscode.window.setStatusBarMessage('$(sync~spin) Auto Learn: scanning Claude + Codex history…', 4000);
-  await new Promise((resolve) => setTimeout(resolve, 0));
   try {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (!isCurrentActivation(generation)) return null;
     const result = await runAutoLearnWorker('scan', { mode: cfg.mode, threshold: cfg.threshold });
+    if (!isCurrentActivation(generation)) return null;
     autoLearnFailureCount = 0;
     autoLearnNextRetryAt = 0;
     logScanTrouble(result);
@@ -1823,6 +1834,7 @@ async function runAutoLearnScan(manual = false, userInitiated = false) {
     outcome = { result };
     return result;
   } catch (error) {
+    if (!isCurrentActivation(generation)) return null;
     outcome = { error };
     autoLearnLastError = error.message;
     if (!manual && !userInitiated) {
@@ -1837,12 +1849,12 @@ async function runAutoLearnScan(manual = false, userInitiated = false) {
     return null;
   } finally {
     // Only if this scan still owns the latch. deactivate() guards its own clear the
-    // same way (extension.js:7276#autoLearnBusy) and that guard was UNFALSIFIABLE until
+    // same way (extension.js:7502#autoLearnBusy) and that guard was UNFALSIFIABLE until
     // this one existed — deleting it left the suite green, because this line cleared the
     // latch for it on every path. Both halves are needed and the pair is one rule.
     //
     // The hole: two scans really can overlap, because activate() releases the latch
-    // unconditionally so that a wedged predecessor cannot strand it (extension.js:3125#autoLearnBusy).
+    // unconditionally so that a wedged predecessor cannot strand it (extension.js:3292#autoLearnBusy).
     // One boolean cannot track two, so whichever settles FIRST used to clear it, and a
     // predecessor settling after a re-activate opened "already running" for a scan
     // that was still running. A second worker was then dispatched against it.
@@ -1852,7 +1864,7 @@ async function runAutoLearnScan(manual = false, userInitiated = false) {
     // empties it with the latch, so nothing waits on a scan a teardown abandoned.
     if (autoLearnScanInFlight === inFlight) autoLearnScanInFlight = null;
     settle(outcome);
-    dashboard?.refresh();
+    if (isCurrentActivation(generation)) dashboard?.refresh();
   }
 }
 
@@ -1870,10 +1882,13 @@ async function runAutoLearnScan(manual = false, userInitiated = false) {
 // scan's application was reported by its owner, so `joined` tells the caller not to
 // report it a second time.
 async function scanBeforeUserAction(purpose) {
+  const generation = activationGeneration;
   const progress = vscode.window.setStatusBarMessage(`$(sync~spin) Auto Learn: scanning history before ${purpose}…`);
   try {
     if (autoLearnScanInFlight) {
-      const { result, error } = await autoLearnScanInFlight;
+      const outcome = await autoLearnScanInFlight;
+      if (!outcome || !isCurrentActivation(generation)) return null;
+      const { result, error } = outcome;
       if (error) {
         vscode.window.showErrorMessage(`Auto Learn scan failed: ${error.message}`);
         return null;
@@ -1888,6 +1903,7 @@ async function scanBeforeUserAction(purpose) {
 }
 
 async function applyAutoLearnSafe() {
+  const generation = activationGeneration;
   const cfg = autoLearnConfig();
   if (!cfg.enabled) {
     vscode.window.showWarningMessage(`Auto Learn is off. ${AUTO_LEARN_TURN_ON} before applying policy.`);
@@ -1898,12 +1914,13 @@ async function applyAutoLearnSafe() {
     return;
   }
   const scan = await scanBeforeUserAction('applying');
-  if (!scan) return;
+  if (!scan || !isCurrentActivation(generation)) return;
   // A joined scan's application was already reported by the scan that made it.
   const scanResult = scan.joined ? null : scan.result;
   const scanSummary = applicationSummary(scanResult);
   try {
     const result = await runAutoLearnWorker('apply', { includeReviewed: false });
+    if (!isCurrentActivation(generation)) return;
     const summary = applicationSummary(scanResult, result);
     const count = summary.appliedCount;
     if (!count && !summary.changedTargets.length) {
@@ -1911,6 +1928,7 @@ async function applyAutoLearnSafe() {
     }
     else vscode.window.showInformationMessage(autoLearnApplicationMessage(summary, 'applied'));
   } catch (error) {
+    if (!isCurrentActivation(generation)) return;
     autoLearnLastError = error.message;
     if (scanSummary.appliedCount || scanSummary.changedTargets.length) {
       vscode.window.showInformationMessage(
@@ -1935,6 +1953,7 @@ async function showCoveredAutoLearnFamilies(covered, settings) {
 }
 
 async function reviewAutoLearnCandidates() {
+  const generation = activationGeneration;
   const cfg = autoLearnConfig();
   if (!cfg.enabled) {
     vscode.window.showWarningMessage(`Auto Learn is off. ${AUTO_LEARN_TURN_ON} before reviewing candidates.`);
@@ -1945,7 +1964,7 @@ async function reviewAutoLearnCandidates() {
     return;
   }
   const scan = await scanBeforeUserAction('review');
-  if (!scan) return;
+  if (!scan || !isCurrentActivation(generation)) return;
   // A joined scan's application was already reported by the scan that made it.
   const scanResult = scan.joined ? null : scan.result;
   const scanSummary = applicationSummary(scanResult);
@@ -2006,6 +2025,7 @@ async function reviewAutoLearnCandidates() {
       ...(covered.length ? ['Show covered'] : []),
       ...(blockedCount || managed.degraded ? ['Show blocked'] : []),
     );
+    if (!isCurrentActivation(generation)) return;
     if (choice === 'Show covered') await showCoveredAutoLearnFamilies(covered, settingsNow);
     else if (choice === 'Show blocked') showBlockedDetail();
     return;
@@ -2032,6 +2052,7 @@ async function reviewAutoLearnCandidates() {
     title: `Auto Learn candidates${coveredNote}${blockedNote}${removalNote}`,
     placeHolder: 'Select command families to add to Claude permissions and validated Codex rules',
   });
+  if (!isCurrentActivation(generation)) return;
   if (!picks?.length) { notifyScanApplication(); return; }
   // Confirm on risk and policy override, not on auto-safe eligibility — see
   // selectionsNeedingConfirmation in autoLearnUi.js for why.
@@ -2062,6 +2083,7 @@ async function reviewAutoLearnCandidates() {
       },
       'Grant'
     );
+    if (!isCurrentActivation(generation)) return;
     if (answer !== 'Grant') { notifyScanApplication(); return; }
   }
   try {
@@ -2073,11 +2095,13 @@ async function reviewAutoLearnCandidates() {
       includeReviewed: true,
       expectedFingerprints,
     });
+    if (!isCurrentActivation(generation)) return;
     const summary = applicationSummary(scanResult, result);
     vscode.window.showInformationMessage(summary.appliedCount || summary.changedTargets.length
       ? autoLearnApplicationMessage(summary, 'applied after review')
       : 'Auto Learn: the selected candidates were already covered or structurally ineligible.');
   } catch (error) {
+    if (!isCurrentActivation(generation)) return;
     autoLearnLastError = error.message;
     notifyScanApplication();
     vscode.window.showErrorMessage(`Auto Learn reviewed selection was not applied: ${error.message}`);
@@ -2086,8 +2110,10 @@ async function reviewAutoLearnCandidates() {
 }
 
 async function undoAutoLearn() {
+  const generation = activationGeneration;
   try {
     const result = await runAutoLearnWorker('undo');
+    if (!isCurrentActivation(generation)) return;
     if (result?.changed === false || result?.undone === false) {
       vscode.window.showInformationMessage(result?.reason || 'Auto Learn: nothing to undo.');
     } else {
@@ -2098,6 +2124,7 @@ async function undoAutoLearn() {
       );
     }
   } catch (error) {
+    if (!isCurrentActivation(generation)) return;
     autoLearnLastError = error.message;
     vscode.window.showErrorMessage(`Auto Learn undo stopped: ${error.message}`);
   }
@@ -2305,6 +2332,7 @@ function refreshProjectTrustForDashboard(cfg) {
 // that started passes put a thread behind every dashboard test and a late second push under
 // whatever that test asserted next. The palette command and the card's click count at once.
 const RULE_USAGE_FILE = ruleUsagePath(os.homedir());
+const RULE_USAGE_INCOMPLETE_FILE = ruleUsageIncompletePath(os.homedir());
 const RULE_USAGE_MAX_AGE_MS = 24 * 3600 * 1000;
 const RULE_USAGE_MIN_GAP_MS = 10 * 60 * 1000;
 const RULE_USAGE_FIRST_MS = 2 * 60 * 1000;
@@ -2314,6 +2342,8 @@ let ruleUsageThread = null;      // { promise, terminate } of the pass in flight
 let ruleUsageStartedAt = 0;
 let ruleUsageError = null;
 let ruleUsageMemo = null;        // { mtimeMs, size, saved }: the file is re-parsed only when it changes
+let ruleUsageIncompleteMemo = null;
+let ruleUsageFingerprintMemo = null;
 
 function readRuleUsage() {
   let stat;
@@ -2325,8 +2355,102 @@ function readRuleUsage() {
   return saved;
 }
 
-function ruleUsageDue(allow, saved, now) {
-  return !freshRuleUsage(saved, allowFingerprint(allow), { now, maxAgeMs: RULE_USAGE_MAX_AGE_MS });
+function readRuleUsageIncomplete() {
+  let stat;
+  try { stat = fs.statSync(RULE_USAGE_INCOMPLETE_FILE); }
+  catch { ruleUsageIncompleteMemo = null; return null; }
+  if (ruleUsageIncompleteMemo && ruleUsageIncompleteMemo.mtimeMs === stat.mtimeMs &&
+      ruleUsageIncompleteMemo.size === stat.size) return ruleUsageIncompleteMemo.saved;
+  let saved = null;
+  try { saved = JSON.parse(fs.readFileSync(RULE_USAGE_INCOMPLETE_FILE, 'utf8')); } catch { saved = null; }
+  ruleUsageIncompleteMemo = { mtimeMs: stat.mtimeMs, size: stat.size, saved };
+  return saved;
+}
+
+function invalidateRuleUsageFingerprint() {
+  ruleUsageFingerprintMemo = null;
+}
+
+function readRuleUsageFingerprint({ fresh = false } = {}) {
+  if (fresh) invalidateRuleUsageFingerprint();
+  if (!ruleUsageFingerprintMemo) {
+    ruleUsageFingerprintMemo = currentRuleUsageFingerprint({ home: os.homedir(), settingsPath: SETTINGS });
+  }
+  return ruleUsageFingerprintMemo;
+}
+
+function ruleUsageState(allow, { fresh = false } = {}) {
+  if (fresh) {
+    ruleUsageMemo = null;
+    ruleUsageIncompleteMemo = null;
+  }
+  const saved = readRuleUsage();
+  let policyFingerprint = null;
+  try { policyFingerprint = readRuleUsageFingerprint({ fresh }); } catch { /* incomplete live policy */ }
+  const summary = summarizeRuleUsage(allow, saved, { policyFingerprint });
+  const current = typeof policyFingerprint === 'string' && freshRuleUsage(saved, policyFingerprint, {
+    maxAgeMs: RULE_USAGE_MAX_AGE_MS,
+  });
+  const incomplete = typeof policyFingerprint === 'string' &&
+    matchingRuleUsageIncomplete(readRuleUsageIncomplete(), policyFingerprint);
+  return {
+    saved,
+    summary,
+    current,
+    incomplete,
+    actionable: current && !incomplete && !ruleUsageError,
+  };
+}
+
+function ruleUsageNoUseEligible(permission) {
+  let live;
+  try { live = readSettingsState(); } catch { return false; }
+  if (live.state !== SETTINGS_PRESENT) return false;
+  const permissions = live.settings?.permissions;
+  if (permissions !== undefined && (!permissions || typeof permissions !== 'object' || Array.isArray(permissions))) return false;
+  if (!['allow', 'ask', 'deny'].every((key) => permissions?.[key] === undefined ||
+      (Array.isArray(permissions[key]) && permissions[key].every((entry) => typeof entry === 'string')))) return false;
+  const allow = Array.isArray(permissions?.allow) ? permissions.allow : [];
+  const usage = ruleUsageState(allow, { fresh: true });
+  return usage.actionable && usage.summary.noUseRules.includes(permission);
+}
+
+function ruleUsageDue(saved, now) {
+  const fingerprint = readRuleUsageFingerprint({ fresh: true });
+  const incomplete = readRuleUsageIncomplete();
+  if (matchingRuleUsageIncomplete(incomplete, fingerprint)) {
+    return !activeRuleUsageIncomplete(incomplete, fingerprint, { now });
+  }
+  return !freshRuleUsage(saved, fingerprint, {
+    now, maxAgeMs: RULE_USAGE_MAX_AGE_MS,
+  });
+}
+
+function ruleUsagePolicyChanged({ refresh = true } = {}) {
+  invalidateRuleUsageFingerprint();
+  if (refresh && !deactivated) dashboard?.refresh();
+}
+
+function completeRuleUsageLanded() {
+  try {
+    const live = readSettingsState();
+    const allow = live.state === SETTINGS_PRESENT ? live.settings?.permissions?.allow : null;
+    if (!Array.isArray(allow) || !allow.every((entry) => typeof entry === 'string')) return false;
+    const usage = ruleUsageState(allow, { fresh: true });
+    return usage.current && !usage.incomplete;
+  } catch { return false; }
+}
+
+// Publication can come from another VS Code window. Observe the shared result instead of
+// starting a second pass: the dedicated lease already chose one winner, and a file event that
+// launched another count would turn every publication into a rescan loop.
+function ruleUsageResultChanged() {
+  if (deactivated) return;
+  ruleUsageMemo = null;
+  ruleUsageIncompleteMemo = null;
+  invalidateRuleUsageFingerprint();
+  if (completeRuleUsageLanded()) ruleUsageError = null;
+  dashboard?.refresh();
 }
 
 // The timer's look: the live list, read whole, or no look at all. Counting against a list that
@@ -2340,7 +2464,7 @@ function scheduleRuleUsage(delay = RULE_USAGE_FIRST_MS) {
     try {
       const live = readSettingsState();
       const allow = live.state === SETTINGS_PRESENT ? live.settings?.permissions?.allow : null;
-      if (Array.isArray(allow) && allow.every((entry) => typeof entry === 'string')) countRuleUsage({ allow });
+      if (Array.isArray(allow) && allow.every((entry) => typeof entry === 'string')) countRuleUsage();
     } catch (error) {
       console.error('ai-acolyte: the rule-use look failed —', error);
     }
@@ -2350,29 +2474,64 @@ function scheduleRuleUsage(delay = RULE_USAGE_FIRST_MS) {
 }
 
 // Starts a pass when one is due (or `force`), and reports whether it did.
-function countRuleUsage({ allow = [], force = false } = {}) {
-  if (ruleUsageThread || deactivated) return false;
+function countRuleUsage({ force = false, report = false } = {}) {
+  if (ruleUsageThread || deactivated) return { started: false, reason: 'local-busy' };
   const now = Date.now();
-  if (!force && (now - ruleUsageStartedAt < RULE_USAGE_MIN_GAP_MS || !ruleUsageDue(allow, readRuleUsage(), now))) return false;
+  if (!force && now - ruleUsageStartedAt < RULE_USAGE_MIN_GAP_MS) return { started: false, reason: 'gap' };
+  if (!force) {
+    try {
+      if (!ruleUsageDue(readRuleUsage(), now)) return { started: false, reason: 'fresh' };
+    } catch (error) {
+      ruleUsageError = String(error?.message || error).slice(0, 200);
+      return { started: false, reason: 'error', error };
+    }
+  }
   const generation = activationGeneration;
   const thread = countRuleUsageOffThread({
     home: os.homedir(), settingsPath: SETTINGS, projectsDir: PROJECTS_DIR,
     resultPath: RULE_USAGE_FILE, force, maxAgeMs: RULE_USAGE_MAX_AGE_MS,
   });
-  if (!thread.started) return false;
+  if (!thread.started) return thread;
   ruleUsageStartedAt = now;
   ruleUsageThread = thread;
   thread.promise.then(() => {
     if (deactivated || generation !== activationGeneration) return;
     ruleUsageMemo = null;
-    ruleUsageError = null;
+    ruleUsageIncompleteMemo = null;
+    if (thread.outcome === 'published' || thread.outcome === 'superseded') {
+      ruleUsageError = null;
+      if (report) vscode.window.showInformationMessage(thread.outcome === 'published'
+        ? 'AI Acolyte: saved Claude rule use count updated.'
+        : 'AI Acolyte: a newer saved Claude rule use count is already available.');
+    } else if (thread.outcome === 'lease-lost') {
+      if (completeRuleUsageLanded()) {
+        ruleUsageError = null;
+        if (report) vscode.window.showInformationMessage(
+          'AI Acolyte: another window finished the saved Claude rule use count.');
+      } else {
+        ruleUsageError = 'another window took over this recount; waiting for its result';
+        if (report) vscode.window.showInformationMessage(
+          'AI Acolyte: another window took over the saved Claude rule use recount. This card updates when it finishes.');
+      }
+    } else if (thread.outcome === 'stale') {
+      if (completeRuleUsageLanded()) {
+        ruleUsageError = null;
+        if (report) vscode.window.showInformationMessage(
+          'AI Acolyte: permissions changed during the recount; the current saved rule use count is already available.');
+      } else {
+        ruleUsageError = 'Claude permission policy changed while the recount was running; the result was discarded.';
+        if (report) vscode.window.showWarningMessage(`AI Acolyte: ${ruleUsageError} Count now again.`);
+      }
+    }
   }).catch((error) => {
-    if (generation === activationGeneration) ruleUsageError = String(error?.message || error).slice(0, 200);
+    if (generation !== activationGeneration) return;
+    ruleUsageError = String(error?.message || error).slice(0, 200);
+    if (report && !deactivated) vscode.window.showErrorMessage(`AI Acolyte: saved Claude rule use recount failed: ${ruleUsageError}`);
   }).finally(() => {
     if (ruleUsageThread === thread) ruleUsageThread = null;
     if (!deactivated && generation === activationGeneration) dashboard?.refresh();
   });
-  return true;
+  return thread;
 }
 
 // AGENT SESSIONS (src/agent-sessions.js), for the Agent sessions card: the Claude and Codex
@@ -2406,7 +2565,10 @@ function lookForAgentSessions({ tick = false } = {}) {
     .then((sessions) => {
       if (deactivated || generation !== activationGeneration) return;
       const signature = sessionsSignature(sessions);
-      const changed = signature !== agentSessions.signature;
+      // Error state is part of what the card shows even though it is not part of
+      // the session signature. A successful empty look must therefore publish
+      // when it clears an earlier error, not wait for an unrelated full render.
+      const changed = signature !== agentSessions.signature || agentSessions.error !== null;
       agentSessions = { at: Date.now(), signature, sessions, error: null };
       // Session discovery changes only this card. In particular, the minute tick exists
       // to redraw "N min ago" while a session is active; rebuilding every other card for
@@ -2414,7 +2576,9 @@ function lookForAgentSessions({ tick = false } = {}) {
       if (changed || (tick && sessions.length)) dashboard?.refreshSessions();
     })
     .catch((error) => {
-      if (generation === activationGeneration) agentSessions = { ...agentSessions, at: Date.now(), error: String(error?.message || error).slice(0, 200) };
+      if (deactivated || generation !== activationGeneration) return;
+      agentSessions = { ...agentSessions, at: Date.now(), error: String(error?.message || error).slice(0, 200) };
+      dashboard?.refreshSessions();
     })
     // Unconditionally: a same-realm successor must not inherit a latch its predecessor's look holds
     // (it would never look again), and a second look overlapping a late one only reads.
@@ -3013,12 +3177,10 @@ function scheduleStripModelCheck(context) {
   if (typeof stripModelTimer?.unref === 'function') stripModelTimer.unref();
 }
 
-const stripModelLive = (generation) => !deactivated && generation === activationGeneration;
-
 // Runs from a timer, so it never rejects.
 async function checkClaudeStripModel(context, generation) {
   try {
-    if (!stripModelLive(generation) || !userSetting('claudeStripModelCheck', true)) return;
+    if (!isCurrentActivation(generation) || !userSetting('claudeStripModelCheck', true)) return;
     const state = context?.globalState;
     if (typeof state?.get !== 'function' || typeof state?.update !== 'function') return;
     const located = findClaudeCodeBinary(os.homedir());
@@ -3035,19 +3197,19 @@ async function checkClaudeStripModel(context, generation) {
     } catch (error) {
       // The thread was lost (deactivate ended it, or it could not start). That says nothing
       // about the binary, so nothing is stored and the next start tries again.
-      if (stripModelLive(generation)) console.error('ai-acolyte: the Claude Code strip-model check stopped —', error);
+      if (isCurrentActivation(generation)) console.error('ai-acolyte: the Claude Code strip-model check stopped —', error);
       return;
     } finally {
       if (stripModelThread === thread) stripModelThread = null;
     }
-    if (!stripModelLive(generation)) return;
+    if (!isCurrentActivation(generation)) return;
     const summary = {
       key, version: located.version.join('.'), status: result.status, count: result.count ?? null,
       added: result.added || [], dropped: result.dropped || [], lookupCase: result.lookupCase ?? null,
       checkedAt: new Date().toISOString(),
     };
     await Promise.resolve(state.update(STRIP_MODEL_STATE, summary)).catch(() => {});
-    if (!stripModelLive(generation)) return;
+    if (!isCurrentActivation(generation)) return;
     reportStripModel(summary, result);
   } catch (error) {
     console.error('ai-acolyte: the Claude Code strip-model check failed —', error);
@@ -3092,6 +3254,11 @@ function activate(context) {
   // released here or the second activation is muted for its whole lifetime.
   deactivated = false;
   activationGeneration += 1;
+  ruleUsageStartedAt = 0;
+  ruleUsageError = null;
+  ruleUsageMemo = null;
+  ruleUsageIncompleteMemo = null;
+  invalidateRuleUsageFingerprint();
   codexMemorySnapshotReader?.dispose();
   const snapshotActivation = activationGeneration;
   const nativeSnapshots = createCodexMemorySnapshotReader({
@@ -3155,10 +3322,26 @@ function activate(context) {
   );
   // Loss is checked on every settings change, not only on a policy-file event:
   // server-delivered org policy can remove approvals with no local file to watch.
-  const onSettingsChanged = () => { schedule(); schedulePolicyCheck(); };
+  const onSettingsChanged = () => { ruleUsagePolicyChanged({ refresh: false }); schedule(); schedulePolicyCheck(); };
   watcher.onDidChange(onSettingsChanged);
   watcher.onDidCreate(onSettingsChanged);
+  watcher.onDidDelete(onSettingsChanged);
   context.subscriptions.push(watcher);
+
+  // A count may be published by another extension host. This watcher only adopts and redraws
+  // that answer; it never schedules work, so one winner cannot trigger a cross-window recount
+  // loop. Deletion also redraws so a removed/corrupt cache cannot leave actionable zeroes.
+  try {
+    for (const file of [RULE_USAGE_FILE, RULE_USAGE_INCOMPLETE_FILE]) {
+      const usageWatcher = vscode.workspace.createFileSystemWatcher(
+        new vscode.RelativePattern(vscode.Uri.file(path.dirname(file)), path.basename(file))
+      );
+      usageWatcher.onDidChange(ruleUsageResultChanged);
+      usageWatcher.onDidCreate(ruleUsageResultChanged);
+      usageWatcher.onDidDelete(ruleUsageResultChanged);
+      context.subscriptions.push(usageWatcher);
+    }
+  } catch { /* the timer and panel reveal remain bounded fallbacks */ }
 
   // Watch for managed policy arriving or changing. This is the case the backup
   // exists for, so it is checked once at startup and on every subsequent change
@@ -3168,8 +3351,10 @@ function activate(context) {
       const managedWatcher = vscode.workspace.createFileSystemWatcher(
         new vscode.RelativePattern(vscode.Uri.file(path.dirname(managedPath)), path.basename(managedPath))
       );
-      managedWatcher.onDidChange(() => schedulePolicyCheck());
-      managedWatcher.onDidCreate(() => schedulePolicyCheck());
+      const onManagedChanged = () => { ruleUsagePolicyChanged(); schedulePolicyCheck(); };
+      managedWatcher.onDidChange(onManagedChanged);
+      managedWatcher.onDidCreate(onManagedChanged);
+      managedWatcher.onDidDelete(onManagedChanged);
       context.subscriptions.push(managedWatcher);
     } catch { /* an unwatchable system path must never block activation */ }
   }
@@ -3286,11 +3471,19 @@ function activate(context) {
     // A pass now, whether or not one is due (countRuleUsage). The card says "counting" and
     // redraws when it lands; a second press while one runs is a no-op that says so.
     vscode.commands.registerCommand('permission-wildcarding.countRuleUse', () => {
-      const started = countRuleUsage({ force: true });
+      const count = countRuleUsage({ force: true, report: true });
       dashboard?.refresh();
-      vscode.window.showInformationMessage(started
-        ? 'AI Acolyte: counting how often each saved Claude rule is used. The Saved permissions card updates when it finishes.'
-        : 'AI Acolyte: rule use is already being counted.');
+      if (count.started) {
+        vscode.window.showInformationMessage(
+          'AI Acolyte: counting how often each saved Claude rule is used. The Saved permissions card updates when it finishes.');
+      } else if (count.reason === 'busy') {
+        vscode.window.showInformationMessage(
+          'AI Acolyte: rule use is already being counted in another window. This card updates when that count finishes.');
+      } else if (count.reason === 'error') {
+        vscode.window.showErrorMessage(`AI Acolyte: saved Claude rule use recount could not start: ${count.error?.message || count.error}`);
+      } else {
+        vscode.window.showInformationMessage('AI Acolyte: rule use is already being counted.');
+      }
     }),
     vscode.commands.registerCommand('permission-wildcarding.restorePermissions', () =>
       choosePermissionAgent('Restore permissions', restoreFromBackup, showCodexRestorePicker)),
@@ -3301,6 +3494,7 @@ function activate(context) {
     codexHome: CODEX_HOME_DIR,
     run: (operation, request) => runAutoLearnWorker(operation, request),
     readSnapshot: (request) => readCodexMemoryReport(request),
+    invalidateSnapshot: () => nativeSnapshots.invalidate(),
     refresh: () => { if (!deactivated) dashboard?.refresh(); },
   });
   context.subscriptions.push(codexMemoryGatesUi,
@@ -3325,6 +3519,7 @@ function activate(context) {
     const nativeLint = new CodexMemoryLint(vscode, {
       codexHome: CODEX_HOME_DIR,
       readMemory: (request) => readCodexMemoryReport(request),
+      invalidateSnapshot: () => nativeSnapshots.invalidate(),
       enabled: () => memoryConf().enabled !== false,
       onRefresh: (report) => {
         if (deactivated || codexMemoryLint !== nativeLint) return;
@@ -3422,10 +3617,12 @@ function activate(context) {
     // activate cannot take the initial build down with it.
     context.subscriptions.push(memoryLint.onReconcile(() => {
       // This unconditional five-minute reconcile is also the bounded backstop for a
-      // filesystem event a watcher missed. Ordinary unrelated dashboard renders reuse
-      // the report; a reconcile makes the next one prove the corpus again.
+      // filesystem event a watcher missed. Marking the report dirty is not enough:
+      // a visible, otherwise quiet dashboard might never take another full render,
+      // so the backstop itself also schedules the repaint that proves the corpus.
       invalidateDashboardMemoryReport();
-      reconcileMemoryWatchers();
+      try { reconcileMemoryWatchers(); }
+      finally { dashboard?.refresh(); }
     }));
   } catch (err) {
     console.error('ai-acolyte: memory lint failed to activate —', err);
@@ -4019,7 +4216,7 @@ function localDrainEnabled() {
 // A folder on another file system (a virtual workspace, or a non-file scheme mixed
 // into a multi-root workspace) has an fsPath that names no file on this disk, so
 // reading it would report, and draining it would rewrite, whatever local file sits
-// at the same path. The same `uri.scheme` test codexMemoryLint.js:51#uri.scheme applies. A
+// at the same path. The same `uri.scheme` test codexMemoryLint.js:53#uri.scheme applies. A
 // folder with no scheme at all is kept, as there.
 function localRoots() {
   return (vscode.workspace.workspaceFolders || [])
@@ -5175,7 +5372,7 @@ async function showWildcardPicker() {
   await confirmClaudePermissionRemoval(pick.label);
 }
 
-async function confirmClaudePermissionRemoval(permission) {
+async function confirmClaudePermissionRemoval(permission, { revalidateNoUse = false } = {}) {
   // Confirmed, unlike the sidebar's hover-revealed ✕, because Enter on a
   // filtered list is easy to mis-hit and this is NOT recoverable: the prune
   // deliberately drops the entry from the high-water-mark backup too, so
@@ -5195,6 +5392,12 @@ async function confirmClaudePermissionRemoval(permission) {
   // is not recoverable. A prune that lands after teardown is the same write with
   // nobody left to report it.
   if (deactivated) return;
+  if (revalidateNoUse && !ruleUsageNoUseEligible(permission)) {
+    vscode.window.showWarningMessage(
+      'AI Acolyte: the rule-use count changed, is out of date, or the last recount was incomplete. Nothing was removed; Count now before reviewing it again.');
+    dashboard?.refresh();
+    return;
+  }
   if (removeAllowEntry(permission)) dashboard?.refresh();
 }
 
@@ -5278,7 +5481,10 @@ const SAVED_PERMISSION_FILTERS = Object.freeze({
   // never "unused": a session that keeps no transcript (claude -p --no-session-persistence, the
   // SDK) and history Claude has cleaned up are both invisible to the pass.
   'no-use': Object.freeze({
-    entries: (allow) => summarizeRuleUsage(allow, readRuleUsage()).noUseRules,
+    entries: (allow) => {
+      const usage = ruleUsageState(allow);
+      return usage.actionable ? usage.summary.noUseRules : [];
+    },
     description: 'Claude · allow · no use found',
     title: 'Saved permissions · rules with no use found in your Claude transcripts',
     placeHolder: 'No transcript call used these; sessions that keep no transcript are not seen. Choose one to inspect or remove',
@@ -5310,7 +5516,8 @@ async function showSavedPermissionPicker(selection) {
     const only = view ? new Set(view.entries(allow)) : null;
     // The use count rides on the unfiltered list's rows. The no-use view says it in its own
     // description, and the other two views are about the rule's shape, not its use.
-    const usage = view ? null : readRuleUsage();
+    const usageState = view ? null : ruleUsageState(allow);
+    const usage = usageState?.actionable ? usageState.saved : null;
     const items = allow.filter((permission) => !only || only.has(permission)).sort().map((permission) => ({
       label: permission, description: view ? view.description : `Claude · allow${ruleUseSuffix(permission, usage)}`, agent: 'claude',
     }));
@@ -5360,7 +5567,7 @@ async function showSavedPermissionPicker(selection) {
     if (pick.unavailable) {
       await vscode.window.showInformationMessage(pick.label, { modal: true, detail: pick.detail });
     } else if (pick.agent === 'claude') {
-      await confirmClaudePermissionRemoval(pick.label);
+      await confirmClaudePermissionRemoval(pick.label, { revalidateNoUse: selection?.filter === 'no-use' });
     } else {
       await inspectCodexPermission(pick, inventory);
     }
@@ -5531,9 +5738,14 @@ class WildcardingViewProvider {
     // view before the previous one's disposal is delivered, and clearing
     // unconditionally would drop the live view instead of the dead one.
     view.onDidDispose(() => {
-      if (this.view === view) this.view = null;
-      clearInterval(agentSessionsTimer);
-      agentSessionsTimer = null;
+      // A quick hide/show can resolve the replacement before this late disposal
+      // arrives. Only the current view owns the global minute timer; the old
+      // callback must not clear the replacement's timer.
+      if (this.view === view) {
+        this.view = null;
+        clearInterval(agentSessionsTimer);
+        agentSessionsTimer = null;
+      }
     });
 
     view.onDidChangeVisibility(() => { if (view.visible) this.refresh(); });
@@ -5568,7 +5780,7 @@ class WildcardingViewProvider {
     if (deactivated || !this.view || this.view.visible === false) return;
     try {
       Promise.resolve(this.view.webview.postMessage(
-        { type: 'sessions', agentSessions: agentSessionsCardData() }
+        { type: 'sessions', agentSessions: agentSessionsCardData(), lastRun }
       )).catch(() => {});
     } catch { /* a disposed webview must not break session discovery */ }
   }
@@ -5680,11 +5892,16 @@ class WildcardingViewProvider {
     // picker recomputes it from disk, as it does for the two diagnostics above. This only reads:
     // scheduleRuleUsage starts the passes.
     let ruleUsage = { counted: false };
+    let sharedIncomplete = false;
     try {
-      const { noUseRules, ...summary } = summarizeRuleUsage(allow, readRuleUsage());
-      ruleUsage = summary;
+      const usage = ruleUsageState(allow);
+      sharedIncomplete = usage.incomplete;
+      const { noUseRules, ...summary } = usage.summary;
+      ruleUsage = { ...summary, fresh: usage.current, actionable: usage.actionable,
+        incomplete: usage.incomplete, stale: summary.counted && (!usage.current || usage.incomplete) };
     } catch { /* keep the empty shape: the line says it has not counted */ }
-    ruleUsage = { ...ruleUsage, counting: !!ruleUsageThread, error: ruleUsageError };
+    ruleUsage = { ...ruleUsage, counting: !!ruleUsageThread,
+      error: ruleUsageError || (sharedIncomplete ? 'the last recount was incomplete; the previous count is kept for context' : null) };
     // The Agent sessions card: the last look's list, and a new look when that one is stale. The
     // look is async and pushes again only if the list changed (lookForAgentSessions).
     if (Date.now() - agentSessions.at > AGENT_SESSIONS_STALE_MS) lookForAgentSessions();
@@ -6351,11 +6568,13 @@ class WildcardingViewProvider {
     const u = (d && d.ruleUsage) || {};
     const used = Number(u.used) || 0;
     const noUse = Number(u.noUse) || 0;
-    ruleNoUseShown = u.counted ? noUse : 0;
+    ruleNoUseShown = u.counted && u.actionable ? noUse : 0;
     let text = '';
     if (u.counted) {
       text = 'Rule use' + (u.since ? ' since ' + shortDate(u.since) : '') + ': ' + used + ' used'
-        + (noUse ? ' · ' + noUse + ' with no use found — review' : '') + (u.counting ? ' · counting again…' : '');
+        + (noUse ? ' · ' + noUse + ' with no use found' + (u.actionable ? ' — review' : '') : '')
+        + (u.counting ? ' · counting again…' : u.error ? ' · recount failed — retry'
+          : u.stale ? ' · count out of date — recount' : '');
     } else if (u.counting) {
       text = 'Counting how often each saved rule is used…';
     } else if (u.error) {
@@ -6986,6 +7205,10 @@ class WildcardingViewProvider {
         : 'Add to ' + g.targets.join(' + ') + ' instructions';
   }
 
+  function renderLastRun(timestamp) {
+    $('lastRun').textContent = timestamp ? 'Claude ' + timeAgo(timestamp) : '';
+  }
+
   function render(d) {
     const countsComplete = d.claudePermissionsComplete !== false && d.settingsState !== 'unreadable'
       && d.codexPermissions?.complete === true;
@@ -7005,7 +7228,7 @@ class WildcardingViewProvider {
     renderGates(d.gates);
     renderMemory(d.memory, d);
     renderCodexMemory(d.codexMemory);
-    $('lastRun').textContent = d.lastRun ? 'Claude ' + timeAgo(d.lastRun) : '';
+    renderLastRun(d.lastRun);
     $('backup').textContent = d.backupCount
       ? 'Claude backup: ' + d.backupCount + ' entries saved'
       : 'Claude backup: none yet';
@@ -7125,7 +7348,10 @@ class WildcardingViewProvider {
   $('manageGatesBtn').addEventListener('click', () => vscode.postMessage({ type: 'manageGates' }));
   window.addEventListener('message', (e) => {
     if (e.data?.type === 'data') render(e.data);
-    else if (e.data?.type === 'sessions') renderSessions(e.data.agentSessions);
+    else if (e.data?.type === 'sessions') {
+      renderSessions(e.data.agentSessions);
+      renderLastRun(e.data.lastRun);
+    }
     else if (e.data?.type === 'autoLearnBusy') renderAutoLearnBusy(e.data.busy);
   });
   applyRows();

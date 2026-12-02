@@ -297,6 +297,7 @@ function harness(tempHome, options = {}) {
       showQuickPick(items, pickOptions) {
         quickPickCalls.push(items);
         quickPickOptions.push(pickOptions);
+        if (pickOptions?.canPickMany && options.selectCandidates) return options.selectCandidates(items);
         if (!quickPickAnswers.length) return Promise.resolve(undefined);
         const want = quickPickAnswers.shift();
         const offered = Array.isArray(items) ? items : [];
@@ -1720,6 +1721,46 @@ test('a wedged predecessor does not release the successor\u2019s busy latch', TE
 // Codex off, so `claude` is the only pending target, as it was in the reported state.
 const REVIEW_SETTINGS = { 'autoLearn.enabled': true, 'autoLearn.codexScope': 'off' };
 
+for (const completion of ['success', 'failure']) {
+  test(`a retired scan settling with ${completion} leaves the new activation alone`, TEST_TIMEOUT, async (t) => {
+    const app = harness(tempHome(t), { settings: REVIEW_SETTINGS, wedgeWorker: true });
+    try {
+      const scan = app.commands.get('permission-wildcarding.autoLearnScan')();
+      await tick(100);
+      assert.equal(app.workers.length, 1);
+      const apply = app.commands.get('permission-wildcarding.autoLearnApplySafe')();
+      const teardown = app.extension.deactivate();
+      app.reactivate();
+      app.infos.length = 0;
+      app.errors.length = 0;
+      if (completion === 'success') app.workers[0].release();
+      else app.workers[0].fail('retired worker');
+      await Promise.all([scan, teardown]);
+      await tick(100);
+      assert.equal(app.workers.length, 1, 'a retired Apply must not start a worker in the new activation');
+      assert.deepEqual(app.infos.filter((s) => s.startsWith('Auto Learn:')), []);
+      assert.deepEqual(app.errors.filter((s) => s.includes('retired worker')), []);
+      await apply;
+    } finally {
+      for (const worker of app.workers) worker.release();
+      await app.dispose();
+    }
+  });
+}
+
+test('a scan retired before dispatch never starts a worker', TEST_TIMEOUT, async (t) => {
+  const app = harness(tempHome(t), { settings: REVIEW_SETTINGS });
+  try {
+    const scan = app.commands.get('permission-wildcarding.autoLearnScan')();
+    const teardown = app.extension.deactivate();
+    app.reactivate();
+    await Promise.all([scan, teardown]);
+    assert.equal(app.workers.length, 0);
+  } finally {
+    await app.dispose();
+  }
+});
+
 // The reported shape in the manager's own persisted form: two auto-safe and two review
 // families that an existing allow rule covers, and one still under the threshold. Written
 // BEFORE harness(), whose activation runs the wildcarding pass over settings.json (a fixed
@@ -1755,6 +1796,35 @@ function seedCoveredFamilies(home) {
 }
 
 const modalOf = (app) => app.informationCalls.find((call) => call.config?.modal);
+
+test('a Review selection answered after reload cannot dispatch an apply worker', TEST_TIMEOUT, async (t) => {
+  const home = tempHome(t);
+  seedCoveredFamilies(home);
+  fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: [] } }));
+  let answer;
+  let pickerOpened;
+  const opened = new Promise((resolve) => { pickerOpened = resolve; });
+  const app = harness(home, {
+    settings: REVIEW_SETTINGS,
+    selectCandidates(items) {
+      assert.ok(items.length > 0);
+      pickerOpened();
+      return new Promise((resolve) => { answer = () => resolve([items[0]]); });
+    },
+  });
+  try {
+    const review = app.commands.get('permission-wildcarding.autoLearnReview')();
+    await opened;
+    assert.equal(app.workers.length, 1, 'the prerequisite scan completed');
+    await app.extension.deactivate();
+    app.reactivate();
+    answer();
+    await review;
+    assert.equal(app.workers.length, 1, 'the choice belonged to the previous window');
+  } finally {
+    await app.dispose();
+  }
+});
 
 test('Review clicked while a scan is running waits for it, then answers, on one worker', TEST_TIMEOUT, async (t) => {
   const home = tempHome(t);

@@ -303,10 +303,13 @@ test('the over-broad filter over a list with none says so, and an unknown filter
 // The rule-use line opens the same picker with `{ filter: 'no-use' }` (2026-10-16): the rules the
 // last counting pass found no use for, from its saved result (src/rule-usage.js).
 function saveRuleUsage(home, rules) {
-  const { ruleKey } = require('../src/rule-usage');
+  const { ruleKey, allowFingerprint, ruleUsageFingerprint } = require('../src/rule-usage');
   const file = path.join(home, '.claude', 'wildcarding', 'rule-usage.json');
+  const settings = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'));
+  const allow = settings.permissions?.allow || [];
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify({ version: 1, computedAt: new Date().toISOString(), calls: 9, errors: 0, unreadable: 0,
+    allowFingerprint: allowFingerprint(allow), policyFingerprint: ruleUsageFingerprint({ allow }),
     rules: Object.fromEntries(Object.entries(rules).map(([rule, uses]) => [ruleKey(rule), { uses, lastUsedAt: null }])) }));
 }
 

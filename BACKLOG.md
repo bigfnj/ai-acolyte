@@ -230,6 +230,17 @@ Re-verify before acting on anything here, including this paragraph.
 | FIXED | An unavailable history root, a vanished transcript or a partial recount cannot publish false zero-use totals. `test/rule-usage-inventory.test.js` distinguishes inaccessible history from a readable empty folder. |
 | FIXED | Extension teardown cancels its six-second deadline after child cleanup finishes. The activation regression tracks live timer handles through folder changes, panel disposal and teardown. |
 | FIXED | The line-reference tests give their Git children the exact path of each disposable repository. The ownership check now works when Windows assigns a different owner to the fixture. All 18 reference tests passed in that environment. |
+| FIXED | Reloading while a scan was yielding, a second command was waiting for it, or a Review picker was open could dispatch a worker in the new activation or replay old errors. Four regression cases in `test/extension-lifecycle-async.test.js` fail on the previous implementation. They now pass, along with the existing late-command feedback test. |
+| FIXED | A visible idle dashboard now refreshes memory on reconciliation, reports session discovery errors and recovery, and keeps its session timer when an older view finishes closing. The dashboard tests exercise each transition. |
+| FIXED | Native memory lint and gate maintenance now share a slow activation read and compatible periodic work. Filesystem events invalidate earlier reads before either consumer can reuse them. Only a fresh inspection can clear reported gate lock contention. The snapshot, lint and gate tests cover both completion orders. |
+| FIXED | A rule-use lease can recover after PID reuse or a failed unlink. Only the active count renews it. A displaced count cannot publish. A failed count records a shared 24-hour retry interval keyed to the effective policy. Count now bypasses that interval. Real workers and independent-window fixtures exercise recovery, successful retry and publication with the lease held. |
+| FIXED | Rule-use counts now identify the allow list and all user and managed blockers. Windows observe a completed recount or shared failure. A stale or incomplete result cannot authorize the no-use removal, including after confirmation. The dashboard, picker and coordination tests cover policy changes before the worker starts, while it runs and while the dialog is open. |
+| CLOSED-VERIFIED | A session tick updates the last-write age from its timestamp without reloading the other cards. The manual native-memory inspection can share a read-only snapshot with lint. The native gate writer rereads sources under lock. |
+
+On 2026-12-02 a local synthetic workload used 240 candidate families and 180 allow rules.
+Median review filtering fell from 13.89 ms to 7.28 ms across nine alternating pairs after
+warm-up. Each run returned the same 180 covered and 60 uncovered families. This measures
+the filtering operation. Whole-window responsiveness needs a representative editor workload.
 
 ## Open
 

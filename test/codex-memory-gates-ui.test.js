@@ -116,6 +116,34 @@ test('an uninstalled passive gate reconcile consumes the lint snapshot without a
   assert.equal(f.seen.refresh, 1);
 });
 
+test('activation joins a still-running lint snapshot instead of starting a second corpus read', async t => {
+  const f = fixture(t);
+  f.ui.dispose();
+  const base = run({ operation: 'codexMemory', options: { home: f.home, codexHome: f.codexHome },
+    args: [{ includeNativeGates: true }] }).nativeGates;
+  const pending = deferred();
+  let reads = 0;
+  const reader = createCodexMemorySnapshotReader({ read: () => { reads += 1; return pending.promise; } });
+  const ui = createCodexMemoryGatesUi(f.vscode, {
+    codexHome: f.codexHome,
+    debounceMs: 5,
+    readSnapshot: request => reader.read(request),
+    invalidateSnapshot: () => reader.invalidate(),
+    run: async operation => { throw new Error(`unexpected gate worker operation: ${operation}`); },
+  });
+  t.after(() => { ui.dispose(); reader.dispose(); });
+  ui.activate();
+  const lintRead = reader.read({ generation: 1 });
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(reads, 1, 'the passive activation timer joins the unresolved lint read');
+  pending.resolve({ nativeGates: base });
+  await lintRead;
+  for (let index = 0; index < 10 && ui.status().count !== base.count; index += 1) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(ui.status().count, base.count);
+});
+
 test('installed gate maintenance stays live when no lint refresh supplies the snapshot', async t => {
   let reads = 0;
   const f = fixture(t, { readSnapshot: async () => {
@@ -129,6 +157,35 @@ test('installed gate maintenance stays live when no lint refresh supplies the sn
   assert.ok(reads >= 1, 'the gate controller can obtain its own shared-format snapshot');
   assert.match(fs.readFileSync(f.target, 'utf8'), /Independent maintenance updated this gate/);
   assert.ok(f.seen.ops.includes('refreshCodexNativeGates'), 'an installed marker still takes the fresh write path');
+});
+
+test('peer-window contention does not leave an error when inspection proves the target current', async t => {
+  const f = fixture(t);
+  f.ui.dispose();
+  const reviewed = run({ operation: 'codexNativeGates', options: { home: f.home, codexHome: f.codexHome }, args: [] });
+  run({ operation: 'setCodexNativeGates', options: { home: f.home, codexHome: f.codexHome },
+    args: [{ enabled: true, fingerprint: reviewed.fingerprint }] });
+  const installed = run({ operation: 'codexNativeGates', options: { home: f.home, codexHome: f.codexHome }, args: [] });
+  let inspected = installed;
+  const ui = createCodexMemoryGatesUi(f.vscode, {
+    codexHome: f.codexHome,
+    run: async operation => {
+      if (operation === 'refreshCodexNativeGates') {
+        const error = new Error('instruction target is being written by another window');
+        error.code = 'NATIVE_CODEX_GATE_BUSY';
+        throw error;
+      }
+      if (operation === 'codexNativeGates') return inspected;
+      throw new Error(`unexpected operation: ${operation}`);
+    },
+  });
+  t.after(() => ui.dispose());
+  await ui.reconcile(installed);
+  assert.equal(ui.status().current, true);
+  assert.equal(ui.status().error, null, 'a current post-contention inspection clears the transient error');
+  inspected = { ...installed, target: { ...installed.target, current: false } };
+  await ui.reconcile(inspected);
+  assert.match(ui.status().error, /being written/, 'contention remains visible while the installed target is stale');
 });
 
 test('changes arriving during a gate reconcile become one trailing refresh', async t => {
@@ -184,6 +241,7 @@ test('an AGENTS event during a shared read forces a newer target snapshot and re
     codexHome: f.codexHome,
     debounceMs: 0,
     readSnapshot: (request) => { uiRequests.push(request); return reader.read(request); },
+    invalidateSnapshot: () => reader.invalidate(),
     run: async (operation) => { throw new Error(`unexpected gate worker operation: ${operation}`); },
   });
   t.after(() => { ui.dispose(); reader.dispose(); });
@@ -199,7 +257,7 @@ test('an AGENTS event during a shared read forces a newer target snapshot and re
   assert.equal(workerRequests.length, 2, 'the target event gets a successor read after stale work settles');
   second.resolve(current);
   await initial;
-  assert.deepEqual(uiRequests, [{ fresh: true }, { fresh: true }]);
+  assert.deepEqual(uiRequests, [{}, {}]);
   assert.equal(ui.status().count, 22);
   await ui.reconcile(stale.nativeGates);
   assert.equal(ui.status().count, 22, 'a late lower-version snapshot cannot replace the post-event status');
@@ -268,14 +326,18 @@ test('native gate UI does not announce a successful install for a no-op writer',
 });
 
 test('native gate retained watcher callbacks cannot recreate resources after disposal', async t => {
-  const f = fixture(t);
+  let invalidations = 0;
+  const f = fixture(t, { invalidateSnapshot: () => { invalidations += 1; } });
   f.ui.activate(); await f.ui.reconcile();
   const parent = f.seen.watchers.find(w => w.pattern.pattern === '*');
   const count = f.seen.watchers.length;
+  const invalidationsBeforeDispose = invalidations;
   f.ui.dispose();
   parent.handlers.Create({ fsPath: f.codexHome, scheme: 'file' });
+  await f.ui.reconcile();
   assert.equal(f.seen.watchers.length, count, 'WITNESS late home callback cannot create watchers after teardown');
   assert.ok(f.seen.watchers.every(w => w.disposed));
+  assert.equal(invalidations, invalidationsBeforeDispose, 'disposed controllers cannot invalidate a successor snapshot reader');
 });
 
 test('native gate cancellation preserves a source refresh requested while its modal was open', async t => {

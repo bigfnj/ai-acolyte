@@ -6,9 +6,10 @@ const path = require('path');
 // supplied asynchronously by the worker. Native files and settings are untouched.
 class CodexMemoryLint {
   constructor(vscode, { readMemory, codexHome, enabled = () => true, onRefresh = () => {},
-    debounceMs = 250, reconcileMs = 300000 }) {
-    if (typeof readMemory !== 'function' || typeof enabled !== 'function' || typeof onRefresh !== 'function') {
-      throw new TypeError('CodexMemoryLint requires readMemory, enabled and onRefresh functions');
+    invalidateSnapshot = () => {}, debounceMs = 250, reconcileMs = 300000 }) {
+    if (typeof readMemory !== 'function' || typeof enabled !== 'function' || typeof onRefresh !== 'function'
+      || typeof invalidateSnapshot !== 'function') {
+      throw new TypeError('CodexMemoryLint requires readMemory, enabled, onRefresh and invalidateSnapshot functions');
     }
     if (typeof codexHome !== 'string' || !path.isAbsolute(codexHome)) throw new TypeError('codexHome must be an absolute path');
     if (!Number.isFinite(debounceMs) || debounceMs < 0 || !Number.isFinite(reconcileMs) || reconcileMs <= 0) {
@@ -19,6 +20,7 @@ class CodexMemoryLint {
     this.codexHome = path.resolve(codexHome);
     this.enabled = enabled;
     this.onRefresh = onRefresh;
+    this.invalidateSnapshot = invalidateSnapshot;
     this.debounceMs = debounceMs;
     this.reconcileMs = reconcileMs;
     this.active = false;
@@ -86,6 +88,7 @@ class CodexMemoryLint {
     if (typeof codexHome !== 'string' || !path.isAbsolute(codexHome)) throw new TypeError('codexHome must be an absolute path');
     this.codexHome = path.resolve(codexHome);
     this.generation += 1;
+    this.invalidateSnapshot();
     clearTimeout(this.timer); this.timer = null;
     this.disposeWatchers();
     this.diagnostics?.clear();
@@ -108,6 +111,7 @@ class CodexMemoryLint {
     if (this.disposed || !this.active || this.enabled() === false) return;
     // Invalidate an older in-flight read immediately, rather than allowing it to
     // repaint stale diagnostics during the debounce interval after a file edit.
+    this.invalidateSnapshot();
     this.generation += 1;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => { this.timer = null; void this.refresh(); }, this.debounceMs);

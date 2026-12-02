@@ -143,15 +143,15 @@ test('without the opt-in, a live-pid holder is never reclaimed, however old its 
   });
   assert.throws(() => policy().locked(() => 'stolen'), (error) => error.code === POLICY_LOCK_CODE);
 
-  // Only the instruction-file lock passes the opt-in. Every other createPolicyLock call in
-  // the shipped code (the CLI, the extension, Auto Learn, the Codex hook install) omits it.
+  // Only instruction writes and the dedicated, renewed rule-usage recount may
+  // reclaim by age. The shared policy writer must always honour a live owner.
   const ROOT = path.resolve(__dirname, '..');
   const sources = ['src', 'bin', 'vscode-extension'].flatMap((dir) => fs.readdirSync(path.join(ROOT, dir))
     .filter((name) => name.endsWith('.js') || dir === 'bin').map((name) => path.join(dir, name)))
     .filter((file) => fs.statSync(path.join(ROOT, file)).isFile());
   const passing = sources.filter((file) => file !== path.join('src', 'policy-lock.js')
     && /reclaimLiveWhenStale\s*:/.test(fs.readFileSync(path.join(ROOT, file), 'utf8')));
-  assert.deepEqual(passing, [path.join('src', 'agent-guidance.js')]);
+  assert.deepEqual(passing.sort(), [path.join('src', 'agent-guidance.js'), path.join('src', 'rule-usage.js')]);
 
   // MUTATION: default the option on (`options.reclaimLiveWhenStale !== false`) in
   // src/policy-lock.js and the first assertion fails: the live scan's lock is reclaimed.

@@ -50,8 +50,8 @@ function lockAgeMs(stat) {
   return Math.max(0, Date.now() - stat.mtimeMs);
 }
 
-// `reclaimLiveWhenStale` is an OPT-IN, and only the instruction-file lock passes it
-// (src/agent-guidance.js withInstructionLock, a 30 s window over one read and two writes).
+// `reclaimLiveWhenStale` is an opt-in for the short instruction-file write and the
+// separately renewed read-only rule-usage lease.
 // With it, a lock older than `staleMs` is reclaimed even when the pid in it answers, or
 // cannot be probed (EPERM), because a pid that answers after a crash is usually a reused
 // one. Without it, a live or unprobeable holder is honoured however old its lock is. The
@@ -193,6 +193,24 @@ function createPolicyLock(options = {}) {
     }
     let released = false;
     return {
+      // Touch the same inode whose owner we verified. A path-based utimes could
+      // renew a successor that replaced this file between reading and touching it.
+      renew() {
+        if (released) return false;
+        let fd;
+        try {
+          fd = fs.openSync(lockPath, 'r+');
+          if (JSON.parse(fs.readFileSync(fd, 'utf8')).owner !== owner) return false;
+          const now = new Date();
+          fs.futimesSync(fd, now, now);
+          return fs.statSync(lockPath).ino === fs.fstatSync(fd).ino;
+        } catch (error) {
+          if (error.code === 'ENOENT') return false;
+          throw error;
+        } finally {
+          if (fd !== undefined) fs.closeSync(fd);
+        }
+      },
       release() {
         if (released) return false;
         released = true;

@@ -136,6 +136,9 @@ function harness(tempHome, opts = {}) {
         shown.push({ level: 'info', message, options: null, actions: [] });
         return Promise.resolve(undefined);
       },
+      showQuickPick(items, options) {
+        return Promise.resolve(typeof opts.quickPick === 'function' ? opts.quickPick(items, options) : undefined);
+      },
       // Recorded, and answerable. A modal confirmation is a branch like any
       // other, and the old stub could only ever take the "dismissed" side of
       // one — so a command that asks before acting was untestable past the
@@ -143,7 +146,12 @@ function harness(tempHome, opts = {}) {
       // every existing test still gets the dismiss-everything default.
       showWarningMessage(message, ...rest) {
         const options = rest.length && typeof rest[0] === 'object' ? rest[0] : null;
-        shown.push({ level: 'warning', message, options, actions: options ? rest.slice(1) : rest });
+        const notification = { level: 'warning', message, options, actions: options ? rest.slice(1) : rest };
+        shown.push(notification);
+        if (typeof opts.warningAnswer === 'function') {
+          const answer = opts.warningAnswer(notification);
+          if (answer !== undefined) return Promise.resolve(answer);
+        }
         return Promise.resolve(answers.length ? answers.shift() : undefined);
       },
       // Only where a test asks for it (`opts.withProgress`), so every other test keeps the stub
@@ -281,6 +289,14 @@ function harness(tempHome, opts = {}) {
         },
       };
     }
+    if (parent?.filename === extensionPath && request === './src/agent-sessions' && opts.discoverSessions) {
+      const real = originalLoad.call(this, path.join(rootSrc, 'agent-sessions.js'), parent, isMain);
+      return { ...real, discoverSessions: opts.discoverSessions };
+    }
+    if (parent?.filename === extensionPath && request === './src/rule-usage' && opts.countRuleUsageOffThread) {
+      const real = originalLoad.call(this, path.join(rootSrc, 'rule-usage.js'), parent, isMain);
+      return { ...real, countOffThread: opts.countRuleUsageOffThread };
+    }
     if (parent?.filename === extensionPath && request.startsWith('./src/')) {
       return originalLoad.call(this, path.join(rootSrc, request.slice('./src/'.length)), parent, isMain);
     }
@@ -331,7 +347,7 @@ function harness(tempHome, opts = {}) {
   // local-drain-extension.test.js already does this, for the same reason.
   //
   // The whole extension DIRECTORY, not just extension.js: autoLearnUi.js and
-  // autoLearnWorkerRunner.js are real requires from it (extension.js:77#autoLearnUi,
+  // autoLearnWorkerRunner.js are real requires from it (extension.js:79#autoLearnUi,
   // extension.js:10#createAutoLearnWorkerRunner), so leaving them cached leaves a second
   // harness holding the first one's instances.
   const extensionDir = path.dirname(extensionPath) + path.sep;
@@ -345,6 +361,7 @@ function harness(tempHome, opts = {}) {
   // retries deliberately and must not keep `node --test` alive waiting for them.
   const originalSetTimeout = global.setTimeout;
   const originalSetInterval = global.setInterval;
+  const originalClearInterval = global.clearInterval;
   global.setTimeout = (fn, ms, ...rest) => {
     const handle = originalSetTimeout(fn, ms, ...rest);
     if (typeof handle?.unref === 'function') handle.unref();
@@ -354,8 +371,13 @@ function harness(tempHome, opts = {}) {
   global.setInterval = (fn, ms, ...rest) => {
     const handle = originalSetInterval(fn, ms, ...rest);
     if (typeof handle?.unref === 'function') handle.unref();
-    intervals.push({ fn, ms, handle });
+    intervals.push({ fn, ms, handle, active: true });
     return handle;
+  };
+  global.clearInterval = (handle) => {
+    const entry = intervals.find((item) => item.handle === handle);
+    if (entry) entry.active = false;
+    return originalClearInterval(handle);
   };
   const extension = require(extensionPath);
   extension.activate({ subscriptions: [] });
@@ -373,7 +395,8 @@ function harness(tempHome, opts = {}) {
     // How many lock-contention retries were scheduled. See `timers` above for
     // why 1500 ms identifies them uniquely under this harness.
     retriesScheduled() { return timers.filter((entry) => entry.ms === 1500).length; },
-    runIntervals(ms) { for (const entry of intervals.filter((item) => item.ms === ms)) entry.fn(); },
+    runIntervals(ms) { for (const entry of intervals.filter((item) => item.active && item.ms === ms)) entry.fn(); },
+    activeIntervals(ms) { return intervals.filter((item) => item.active && item.ms === ms).length; },
     fireConfiguration(section) {
       const event = { affectsConfiguration: (candidate) => candidate === section };
       for (const listener of configurationListeners) listener(event);
@@ -395,9 +418,10 @@ function harness(tempHome, opts = {}) {
     async dispose() {
       await extension.deactivate();
       for (const entry of timers) clearTimeout(entry.handle);
-      for (const entry of intervals) clearInterval(entry.handle);
+      for (const entry of intervals) originalClearInterval(entry.handle);
       global.setTimeout = originalSetTimeout;
       global.setInterval = originalSetInterval;
+      global.clearInterval = originalClearInterval;
       Module._load = originalLoad;
       for (const [key, value] of Object.entries(originalHomeEnv)) {
         if (value === undefined) delete process.env[key];
@@ -786,8 +810,11 @@ test('a hide/show race disposes the dead view, never the live one', async (t) =>
     app.provider.resolveWebviewView(first.view);
     app.provider.resolveWebviewView(second.view);
     await settle();
+    assert.equal(app.activeIntervals(60 * 1000), 1, 'the replacement view owns one sessions timer');
 
     first.on.dispose();               // late notification for the view already replaced
+    assert.equal(app.activeIntervals(60 * 1000), 1,
+      'the old view disposal cleared the replacement view sessions timer');
     second.posted.length = 0;
     app.provider.refresh();
     await settle();
@@ -795,6 +822,7 @@ test('a hide/show race disposes the dead view, never the live one', async (t) =>
 
     // And the identity check must still let a real disposal through.
     second.on.dispose();
+    assert.equal(app.activeIntervals(60 * 1000), 0, 'the live view disposal left its sessions timer running');
     app.provider.refresh();
     await settle();
     assert.equal(second.posted.length, 1, 'a disposed view stops receiving pushes');
@@ -879,7 +907,7 @@ test('one push per burst, and the push never runs the wildcarding pass', async (
 // THE WRITE PATH. The test above seeds an already-optimal list, so it exercises the
 // branch where runWildcarding finds a fixed point and returns without writing. On a list
 // that is NOT a fixed point the pass runs TWICE, and the source says so unconditionally at
-// vscode-extension/extension.js:3907#twice -- once for the unlocked probe that decides whether
+// vscode-extension/extension.js:4104#twice -- once for the unlocked probe that decides whether
 // there is work, and once for the authoritative in-lock recompute the write is built from.
 // Handing writeAllow the probe snapshot instead lets another writer land between the two
 // and have a stale removal replayed over its state.
@@ -1901,10 +1929,13 @@ test('dashboard cards share one passive memory report across unrelated pushes un
     assert.equal(app.memoryReports.count, 1, 'an unrelated push re-read the whole memory corpus');
 
     // MemoryLint's unconditional reconciliation is the bounded missed-watcher
-    // backstop. It invalidates without rendering; the next render reads once.
+    // backstop. It must repaint a visible quiet dashboard itself; merely marking
+    // the cache dirty leaves the rendered card stale until an unrelated event.
+    const pushes = ui.posted.length;
     app.reconcileMemory();
-    app.provider.refresh();
     await settle();
+    assert.equal(ui.posted.length, pushes + 1,
+      'the reconciliation backstop did not repaint the visible dashboard');
     assert.equal(app.memoryReports.count, 2,
       'the reconciliation backstop did not invalidate the passive report');
   } finally {
@@ -3069,7 +3100,7 @@ test('a compressed transcript the scan could not read is said, and is not a degr
 // result the counting thread saved, and opens the rules with no use found. Synthetic rules, the
 // shapes the one-off test above uses, so activation does not rewrite the list under test.
 test('the saved-permissions card says how often its rules are used and opens the ones with no use found', async (t) => {
-  const { ruleKey, allowFingerprint } = require('../src/rule-usage');
+  const { ruleKey, allowFingerprint, ruleUsageFingerprint } = require('../src/rule-usage');
   const env = setup(t);
   const allow = ['Bash(git status *)', 'Bash(./scripts/build.sh --release)', 'Skill(dataviz)'];
   env.write({ permissions: { allow, deny: [] } });
@@ -3078,7 +3109,9 @@ test('the saved-permissions card says how often its rules are used and opens the
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, JSON.stringify({ version: 1, computedAt: new Date().toISOString(),
       since: '2026-08-07T13:34:53.801Z', calls: 1234, files: 3, errors: 0, unreadable: 0,
-      allowFingerprint: allowFingerprint(list), rules }));
+      allowFingerprint: allowFingerprint(list),
+      policyFingerprint: ruleUsageFingerprint({ allow: list, deny: [], ask: [], managedDeny: [], managedAsk: [] }),
+      rules }));
   };
   save({ [ruleKey(allow[0])]: { uses: 42, lastUsedAt: new Date().toISOString() },
     [ruleKey(allow[1])]: { uses: 0, lastUsedAt: null } });
@@ -3134,6 +3167,288 @@ test('the saved-permissions card says how often its rules are used and opens the
   }
 });
 
+test('stale and incomplete rule-use counts offer Count now instead of no-use review', async (t) => {
+  const { ruleKey, allowFingerprint, ruleUsageFingerprint } = require('../src/rule-usage');
+  const env = setup(t);
+  const allow = ['Bash(./scripts/build.sh --release)'];
+  const policyFingerprint = ruleUsageFingerprint({ allow, deny: [], ask: [], managedDeny: [], managedAsk: [] });
+  env.write({ permissions: { allow, deny: [], ask: [] } });
+  const dir = path.join(env.tempHome, '.claude', 'wildcarding');
+  const resultFile = path.join(dir, 'rule-usage.json');
+  const incompleteFile = path.join(dir, 'rule-usage-incomplete.json');
+  const writeResult = (computedAt) => {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(resultFile, JSON.stringify({
+      version: 1, computedAt, since: '2026-08-07T13:34:53.801Z', calls: 20, files: 1,
+      errors: 0, unreadable: 0, allowFingerprint: allowFingerprint(allow), policyFingerprint,
+      rules: { [ruleKey(allow[0])]: { uses: 0, lastUsedAt: null } },
+    }));
+  };
+  writeResult(new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString());
+  const app = harness(env.tempHome);
+  try {
+    const ui = fakeView();
+    app.provider.resolveWebviewView(ui.view);
+    await settle();
+    const panel = runPanelScript(ui.view.webview.html);
+    const line = panel.dom.byId.get('ruleUsage');
+    const stale = ui.posted.at(-1);
+    assert.equal(stale.ruleUsage.counted, true);
+    assert.equal(stale.ruleUsage.fresh, false);
+    assert.equal(stale.ruleUsage.actionable, false);
+    assert.equal(stale.ruleUsage.stale, true);
+    panel.deliver(stale);
+    assert.match(line.textContent, /1 with no use found · count out of date — recount$/);
+    assert.doesNotMatch(line.textContent, /— review/);
+    panel.posted.length = 0;
+    line.click();
+    assert.deepEqual(panel.posted, [{ type: 'countRuleUse' }],
+      'a stale zero-use count still opened the destructive review picker');
+
+    writeResult(new Date().toISOString());
+    fs.writeFileSync(incompleteFile, JSON.stringify({ version: 1, policyFingerprint,
+      failedAt: new Date().toISOString(), reason: 'incomplete' }));
+    app.fireWatcher('rule-usage-incomplete.json', 'create', { fsPath: incompleteFile });
+    await settle();
+    const failed = ui.posted.at(-1);
+    assert.equal(failed.ruleUsage.fresh, true);
+    assert.equal(failed.ruleUsage.incomplete, true);
+    assert.equal(failed.ruleUsage.actionable, false);
+    assert.match(failed.ruleUsage.error, /last recount was incomplete/);
+    panel.deliver(failed);
+    assert.match(line.textContent, /1 with no use found · recount failed — retry$/);
+    assert.doesNotMatch(line.textContent, /— review/);
+    panel.posted.length = 0;
+    line.click();
+    assert.deepEqual(panel.posted, [{ type: 'countRuleUse' }],
+      'an incomplete recount still opened the destructive review picker');
+  } finally {
+    await app.dispose();
+  }
+});
+
+test('an open no-use picker revalidates after confirmation and refuses a newly stale policy', async (t) => {
+  const { ruleKey, allowFingerprint, ruleUsageFingerprint } = require('../src/rule-usage');
+  const env = setup(t);
+  const permission = 'Bash(./scripts/build.sh --release)';
+  const allow = [permission];
+  env.write({ permissions: { allow, deny: [], ask: [] } });
+  const dir = path.join(env.tempHome, '.claude', 'wildcarding');
+  const resultFile = path.join(dir, 'rule-usage.json');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(resultFile, JSON.stringify({
+    version: 1, computedAt: new Date().toISOString(), since: '2026-08-07T13:34:53.801Z',
+    calls: 20, files: 1, errors: 0, unreadable: 0, allowFingerprint: allowFingerprint(allow),
+    policyFingerprint: ruleUsageFingerprint({ allow, deny: [], ask: [], managedDeny: [], managedAsk: [] }),
+    rules: { [ruleKey(permission)]: { uses: 0, lastUsedAt: null } },
+  }));
+  let confirmationResolve;
+  const confirmation = new Promise((resolve) => { confirmationResolve = resolve; });
+  let confirmationShown = false;
+  const app = harness(env.tempHome, {
+    quickPick: (items) => items.find((item) => item.label === permission),
+    warningAnswer: ({ message }) => {
+      if (message !== 'Remove this Claude permission?') return undefined;
+      confirmationShown = true;
+      return confirmation;
+    },
+  });
+  try {
+    const action = app.commands.get('permission-wildcarding.viewPermissions')({ filter: 'no-use' });
+    for (let index = 0; index < 20 && !confirmationShown; index += 1) await Promise.resolve();
+    assert.equal(confirmationShown, true, 'precondition: the removal confirmation never opened');
+
+    // The policy changes while the modal is open. The row was a valid zero-use
+    // candidate when selected, but the confirmed write must re-read this state.
+    env.write({ permissions: { allow, deny: ['Bash(git status *)'], ask: [] } });
+    confirmationResolve('Remove');
+    await action;
+    assert.deepEqual(env.read().permissions.allow, allow,
+      'the confirmed picker removed a rule using its pre-modal usage result');
+    assert.ok(app.shown.some((item) => item.level === 'warning' &&
+      /rule-use count changed, is out of date, or the last recount was incomplete/.test(item.message)),
+    'the stale confirmation was refused without explaining how to refresh it');
+  } finally {
+    confirmationResolve?.(undefined);
+    await app.dispose();
+  }
+});
+
+test('a rule-usage result watcher adopts another window publication without starting a recount', async (t) => {
+  const { ruleKey, allowFingerprint, ruleUsageFingerprint } = require('../src/rule-usage');
+  const env = setup(t);
+  const allow = ['Bash(./scripts/build.sh --release)'];
+  env.write({ permissions: { allow, deny: [], ask: [] } });
+  let recounts = 0;
+  const app = harness(env.tempHome, { countRuleUsageOffThread: () => {
+    recounts += 1;
+    throw new Error('a publication watcher must not start a recount');
+  } });
+  try {
+    const ui = fakeView();
+    app.provider.resolveWebviewView(ui.view);
+    await settle();
+    assert.equal(ui.posted.at(-1).ruleUsage.counted, false, 'precondition: this window has no result yet');
+    const pushes = ui.posted.length;
+
+    const dir = path.join(env.tempHome, '.claude', 'wildcarding');
+    const resultFile = path.join(dir, 'rule-usage.json');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(resultFile, JSON.stringify({
+      version: 1, computedAt: new Date().toISOString(), since: '2026-08-07T13:34:53.801Z',
+      calls: 20, files: 1, errors: 0, unreadable: 0, allowFingerprint: allowFingerprint(allow),
+      policyFingerprint: ruleUsageFingerprint({ allow, deny: [], ask: [], managedDeny: [], managedAsk: [] }),
+      rules: { [ruleKey(allow[0])]: { uses: 0, lastUsedAt: null } },
+    }));
+    app.fireWatcher('rule-usage.json', 'change', { fsPath: resultFile });
+    await settle();
+    assert.equal(ui.posted.length, pushes + 1, 'the losing window did not redraw after the shared result landed');
+    const adopted = ui.posted.at(-1).ruleUsage;
+    assert.equal(adopted.counted, true);
+    assert.equal(adopted.fresh, true);
+    assert.equal(adopted.actionable, true);
+    assert.equal(adopted.noUse, 1);
+    assert.equal(recounts, 0, 'the publication watcher started another recount loop');
+  } finally {
+    await app.dispose();
+  }
+});
+
+function deferredRuleUsageThread() {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return {
+    thread: { started: true, promise, outcome: null, terminate() {} },
+    resolve,
+    reject,
+  };
+}
+
+test('Count now reports both its start and a published completion', async (t) => {
+  const env = setup(t);
+  env.write({ permissions: { allow: ['Bash(git status *)'], deny: [], ask: [] } });
+  const deferred = deferredRuleUsageThread();
+  const app = harness(env.tempHome, { countRuleUsageOffThread: () => deferred.thread });
+  try {
+    app.commands.get('permission-wildcarding.countRuleUse')();
+    assert.ok(app.shown.some((item) => item.level === 'info' &&
+      item.message === 'AI Acolyte: counting how often each saved Claude rule is used. The Saved permissions card updates when it finishes.'),
+    'the manual recount did not say that it started');
+
+    deferred.thread.outcome = 'published';
+    deferred.resolve();
+    await settle();
+    assert.ok(app.shown.some((item) => item.level === 'info' &&
+      item.message === 'AI Acolyte: saved Claude rule use count updated.'),
+    'the completed manual recount did not report its published result');
+  } finally {
+    deferred.resolve();
+    await app.dispose();
+  }
+});
+
+test('an incomplete Count now failure keeps the previous zero-use result nonactionable after reload', async (t) => {
+  const { ruleKey, allowFingerprint, ruleUsageFingerprint } = require('../src/rule-usage');
+  const env = setup(t);
+  const allow = ['Bash(./scripts/build.sh --release)'];
+  const policyFingerprint = ruleUsageFingerprint({ allow, deny: [], ask: [], managedDeny: [], managedAsk: [] });
+  env.write({ permissions: { allow, deny: [], ask: [] } });
+  const dir = path.join(env.tempHome, '.claude', 'wildcarding');
+  const resultFile = path.join(dir, 'rule-usage.json');
+  const incompleteFile = path.join(dir, 'rule-usage-incomplete.json');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(resultFile, JSON.stringify({
+    version: 1, computedAt: new Date().toISOString(), since: '2026-08-07T13:34:53.801Z',
+    calls: 20, files: 1, errors: 0, unreadable: 0, allowFingerprint: allowFingerprint(allow),
+    policyFingerprint, rules: { [ruleKey(allow[0])]: { uses: 0, lastUsedAt: null } },
+  }));
+  const deferred = deferredRuleUsageThread();
+  let app = harness(env.tempHome, { countRuleUsageOffThread: () => deferred.thread });
+  try {
+    const ui = fakeView();
+    app.provider.resolveWebviewView(ui.view);
+    await settle();
+    assert.equal([...ui.posted].reverse().find((message) => message.type === 'data').ruleUsage.actionable, true,
+      'precondition: the saved zero-use result was not initially actionable');
+
+    app.commands.get('permission-wildcarding.countRuleUse')();
+    fs.writeFileSync(incompleteFile, JSON.stringify({
+      version: 1, policyFingerprint, failedAt: new Date().toISOString(), reason: 'history read incomplete',
+    }));
+    deferred.reject(new Error('history read incomplete'));
+    await settle();
+    assert.ok(app.shown.some((item) => item.level === 'error' &&
+      item.message === 'AI Acolyte: saved Claude rule use recount failed: history read incomplete'),
+    'the failed manual recount did not report its error');
+    const failed = [...ui.posted].reverse().find((message) => message.type === 'data').ruleUsage;
+    assert.equal(failed.noUse, 1, 'the failed recount discarded the previous count kept for context');
+    assert.equal(failed.incomplete, true);
+    assert.equal(failed.actionable, false, 'a failed recount left the old zero-use result removable');
+  } finally {
+    deferred.resolve();
+    await app.dispose();
+  }
+
+  app = harness(env.tempHome);
+  try {
+    const ui = fakeView();
+    app.provider.resolveWebviewView(ui.view);
+    await settle();
+    const reloaded = [...ui.posted].reverse().find((message) => message.type === 'data').ruleUsage;
+    assert.equal(reloaded.noUse, 1, 'reload lost the previous count kept for context');
+    assert.equal(reloaded.incomplete, true, 'reload ignored the persisted incomplete marker');
+    assert.equal(reloaded.actionable, false, 'reload made a marked zero-use result removable');
+    assert.match(reloaded.error, /last recount was incomplete/);
+  } finally {
+    await app.dispose();
+  }
+});
+
+test('a stale recount outcome keeps an already-valid live-policy result actionable', async (t) => {
+  const { ruleKey, allowFingerprint, ruleUsageFingerprint } = require('../src/rule-usage');
+  const env = setup(t);
+  const policyA = ['Bash(git status *)'];
+  const policyB = ['Bash(./scripts/build.sh --release)'];
+  env.write({ permissions: { allow: policyA, deny: [], ask: [] } });
+  const deferred = deferredRuleUsageThread();
+  const app = harness(env.tempHome, { countRuleUsageOffThread: () => deferred.thread });
+  try {
+    const ui = fakeView();
+    app.provider.resolveWebviewView(ui.view);
+    await settle();
+    app.commands.get('permission-wildcarding.countRuleUse')();
+
+    env.write({ permissions: { allow: policyB, deny: [], ask: [] } });
+    const dir = path.join(env.tempHome, '.claude', 'wildcarding');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'rule-usage.json'), JSON.stringify({
+      version: 1, computedAt: new Date().toISOString(), since: '2026-08-07T13:34:53.801Z',
+      calls: 20, files: 1, errors: 0, unreadable: 0, allowFingerprint: allowFingerprint(policyB),
+      policyFingerprint: ruleUsageFingerprint({ allow: policyB, deny: [], ask: [], managedDeny: [], managedAsk: [] }),
+      rules: { [ruleKey(policyB[0])]: { uses: 0, lastUsedAt: null } },
+    }));
+    deferred.thread.outcome = 'stale';
+    deferred.resolve();
+    await settle();
+
+    const landed = [...ui.posted].reverse().find((message) => message.type === 'data').ruleUsage;
+    assert.equal(landed.fresh, true);
+    assert.equal(landed.actionable, true, 'the stale predecessor left a valid current-policy count disabled');
+    assert.equal(landed.noUse, 1);
+    assert.equal(landed.error, null, 'the stale predecessor left a sticky error over a valid current result');
+    assert.ok(app.shown.some((item) => item.level === 'info' &&
+      item.message === 'AI Acolyte: permissions changed during the recount; the current saved rule use count is already available.'),
+    'the stale predecessor did not report that the current result was retained');
+  } finally {
+    deferred.resolve();
+    await app.dispose();
+  }
+});
+
 // Agent sessions (src/agent-sessions.js, 2026-10-16): the card lists the sessions that wrote a
 // transcript in the last fifteen minutes, from a look that lands after the first push. Synthetic
 // transcripts in the temp home; folder names only reach the panel.
@@ -3164,6 +3479,7 @@ test('the agent sessions card lists active sessions by folder name and says none
 
     const panel = runPanelScript(ui.view.webview.html);
     panel.deliver(data);
+    assert.equal(sessionsUpdate.lastRun, data.lastRun, 'the scoped tick carries the same write timestamp');
     panel.deliver(sessionsUpdate);
     assert.equal(panel.dom.byId.get('stSessions').textContent, '1 active');
     // fakeDom keeps children when innerHTML is assigned; select the rendered
@@ -3179,6 +3495,8 @@ test('the agent sessions card lists active sessions by folder name and says none
     assert.equal(rows[0].children[1].textContent, 'alpha');
     assert.match(rows[0].children[2].textContent, /^VS Code · auto · (just now|\d+ min ago)$/);
     assert.match(panel.dom.byId.get('sessionsSub').textContent, /not whether it is waiting on you/);
+    panel.deliver({ ...sessionsUpdate, lastRun: Date.now() - 120000 });
+    assert.equal(panel.dom.byId.get('lastRun').textContent, 'Claude last wildcarded: 2m ago');
     // The two memory rows name their agents (2026-10-19). "Memory" dated from when the row could
     // only mean Claude's, before Codex memory got a row of its own beside it.
     assert.match(ui.view.webview.html, /<span class="rowname">Claude memory<\/span>/);
@@ -3208,6 +3526,49 @@ test('the agent sessions card lists active sessions by folder name and says none
       'the active-session minute tick did not redraw its own card');
     assert.equal(app.memoryReports.count, 1,
       'the active-session minute tick re-read the passive Claude memory report');
+  } finally {
+    await app.dispose();
+  }
+});
+
+test('agent session discovery publishes an error and an unchanged empty recovery without a full refresh', async (t) => {
+  const env = setup(t);
+  env.write({ permissions: { allow: [], deny: [] } });
+  let attempts = 0;
+  const app = harness(env.tempHome, { discoverSessions: async () => {
+    attempts += 1;
+    if (attempts === 1) throw new Error('synthetic session census failure');
+    return [];
+  } });
+  try {
+    const ui = fakeView();
+    app.provider.resolveWebviewView(ui.view);
+    await settle();
+    const fullPushes = ui.posted.filter((message) => message.type === 'data').length;
+    const reports = app.memoryReports.count;
+    const failed = [...ui.posted].reverse().find((message) => message.type === 'sessions');
+    assert.match(failed?.agentSessions?.error || '', /synthetic session census failure/,
+      'a discovery failure changed host state but never reached the card');
+
+    const panel = runPanelScript(ui.view.webview.html);
+    panel.deliver(ui.posted.find((message) => message.type === 'data'));
+    panel.deliver(failed);
+    assert.match(panel.dom.byId.get('sessionsSub').textContent, /Sessions could not be read/);
+
+    const scopedBefore = ui.posted.filter((message) => message.type === 'sessions').length;
+    app.runIntervals(60 * 1000);
+    for (let index = 0; index < 20 && ui.posted.filter((message) => message.type === 'sessions').length === scopedBefore; index += 1) {
+      await Promise.resolve();
+    }
+    const recovered = [...ui.posted].reverse().find((message) => message.type === 'sessions');
+    assert.equal(recovered.agentSessions.error, null,
+      'a successful empty census has the same session signature and left the old error rendered');
+    assert.deepEqual(recovered.agentSessions.sessions, []);
+    assert.ok(recovered.agentSessions.lookedAt);
+    assert.equal(ui.posted.filter((message) => message.type === 'data').length, fullPushes,
+      'error recovery rebuilt unrelated dashboard cards');
+    assert.equal(app.memoryReports.count, reports,
+      'error recovery re-read the passive Claude memory report');
   } finally {
     await app.dispose();
   }

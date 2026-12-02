@@ -92,6 +92,17 @@ test('Codex lint watches the selected home before memory exists and refreshes wh
   assert.equal(h.entries.get(summary)[0].code, 'summary-version');
 });
 
+test('Codex lint invalidates shared snapshots at activation and relevant event time', async (t) => {
+  let invalidations = 0;
+  const h = harness(t, { constructorOptions: { invalidateSnapshot: () => { invalidations += 1; } } });
+  h.lint.activate(); await flush();
+  assert.equal(invalidations, 1);
+  h.watchers[0].fire('change', path.join(h.memoryRoot, 'raw_memories.md'));
+  assert.equal(invalidations, 1, 'ignored files do not invalidate the shared corpus');
+  h.watchers[0].fire('change', path.join(h.memoryRoot, 'MEMORY.md'));
+  assert.equal(invalidations, 2, 'the epoch changes before the debounced read starts');
+});
+
 test('external selected-file changes and deletions replace diagnostics and refresh dashboard reports', async (t) => {
   const h = harness(t);
   const summary = h.write('memory_summary.md', 'invalid schema\n');

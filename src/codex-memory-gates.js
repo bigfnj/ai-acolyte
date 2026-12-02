@@ -11,6 +11,11 @@ const { readCodexMemory } = require('./codex-memory');
 const { resolveCodexHome } = require('./codex-paths');
 const { guidanceTargets, createManagedBlock, withInstructionLock, escapeMarker } = require('./agent-guidance');
 
+// Cross-window automatic refreshes still use the per-instruction-file lock for
+// write safety. Preserve a machine-readable reason across the worker boundary
+// so a losing window can distinguish harmless contention from a real failure.
+const NATIVE_GATE_BUSY_CODE = 'NATIVE_CODEX_GATE_BUSY';
+
 const BEGIN = '<!-- BEGIN permission-wildcarding: native Codex memory gates (managed) -->';
 const END = '<!-- END permission-wildcarding: native Codex memory gates -->';
 const AUTOMATIC = Symbol('already-installed-native-gates');
@@ -301,7 +306,11 @@ function setNativeCodexGates(enabled, request = {}, options = {}) {
     return { changed: false, on: false, path: initial.selection.path, compiledPath: location.compiledPath, count: 0, modifiedPaths: [] };
   }
   const locked = index => index === candidatePaths.length ? update() : withInstructionLock(candidatePaths[index],
-    () => locked(index + 1), reason => { throw new Error(reason); });
+    () => locked(index + 1), reason => {
+      const failure = new Error(reason);
+      failure.code = NATIVE_GATE_BUSY_CODE;
+      throw failure;
+    });
   function update() {
     const fresh = enabled ? inspectNativeCodexGates(options) : removalView();
     if (fresh.fingerprint !== request.fingerprint || (enabled && !allowed(fresh))) {

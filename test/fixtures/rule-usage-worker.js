@@ -12,7 +12,9 @@ if (!parentPort) {
   // Kept alive until the owning host calls terminate(). No timer or filesystem polling.
   parentPort.once('message', () => {});
 } else {
-  const send = () => parentPort.postMessage({ result: workerData?.result });
+  const send = () => parentPort.postMessage(workerData?.mode === 'error'
+    ? { error: workerData?.error || 'fixture rule-usage worker failed', policyFingerprint: workerData?.policyFingerprint }
+    : { result: workerData?.result });
   if (Number.isFinite(workerData?.delayMs) && workerData.delayMs > 0) setTimeout(send, workerData.delayMs);
   else send();
 }

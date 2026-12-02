@@ -1033,9 +1033,9 @@ function changeOutcome(item, before, after, source) {
 // `counts.failed` only ever grows and `decisive` asks only about
 // `counts.success`, so a family that fails -- or answers `unknown` -- for ever
 // stays below the threshold for ever and retains ONE HASH PER OBSERVATION with
-// nothing able to evict it. The file is read and rewritten in full on a
-// five-minute interval plus a 20 s debounce, so that is I/O on the hot path and
-// not merely disk. The live map was already pinned at 20,000 of 20,000 before
+// nothing able to evict it. Both scheduled and transcript-triggered scans read
+// and rewrite the whole file, so the cost includes I/O on each scan. The
+// live map was already pinned at 20,000 of 20,000 before
 // the protection was added, which is what that measurement was taken from.
 //
 // SO THERE ARE TWO TIERS NOW, and `limit` is a hard ceiling rather than an

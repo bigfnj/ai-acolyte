@@ -5,7 +5,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createPolicyLock, POLICY_LOCK_CODE, POLICY_LOCK_BUSY_MESSAGE } = require('../src/policy-lock');
+const {
+  createPolicyLock, releaseLockOwnedBy, POLICY_LOCK_CODE, POLICY_LOCK_BUSY_MESSAGE,
+} = require('../src/policy-lock');
 
 function tempLock(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'permission-wildcarding-lock-'));
@@ -430,4 +432,70 @@ test('the reclaim boundary does not depend on sub-millisecond timing', (t) => {
   // And older than the window is reclaimed.
   atAge(61_000);
   assert.equal(createPolicyLock({ lockPath, staleMs: 60_000 }).locked(() => 'stale'), 'stale');
+});
+
+// ── Owner tokens a host can release after its worker died (2026-12-03) ──────────
+
+const TOKEN = '0123456789abcdef0123456789abcdef';
+
+test('a fixed owner is the token every acquisition writes, and a malformed one is refused', (t) => {
+  const lockPath = tempLock(t);
+  const lock = createPolicyLock({ lockPath, owner: TOKEN });
+  for (let round = 0; round < 2; round += 1) {
+    lock.locked(() => {
+      // MUTATION: ignore `owner` in acquire(). The host's token never reaches the file and
+      // releaseLockOwnedBy can never match it.
+      assert.equal(JSON.parse(fs.readFileSync(lockPath, 'utf8')).owner, TOKEN,
+        'witness:lock-token -- the lock does not carry the owner it was given');
+    });
+    assert.equal(fs.existsSync(lockPath), false, 'a fixed owner still releases its own lock');
+  }
+  // CONTROL: without one, each acquisition still picks a fresh token.
+  const owners = [];
+  const plain = createPolicyLock({ lockPath });
+  plain.locked(() => owners.push(JSON.parse(fs.readFileSync(lockPath, 'utf8')).owner));
+  plain.locked(() => owners.push(JSON.parse(fs.readFileSync(lockPath, 'utf8')).owner));
+  assert.match(owners[0], /^[0-9a-f]{32}$/);
+  assert.notEqual(owners[0], owners[1]);
+
+  for (const bad of ['', 'ABCDEF0123456789ABCDEF0123456789', 'abc', 42, {}]) {
+    assert.throws(() => createPolicyLock({ lockPath, owner: bad }), /owner must be 32 lowercase hexadecimal/,
+      `owner ${JSON.stringify(bad)} would be written and then never matched`);
+  }
+  assert.doesNotThrow(() => createPolicyLock({ lockPath, owner: null }), 'null means "pick one"');
+});
+
+test('releaseLockOwnedBy removes a lock only while it names that owner', (t) => {
+  const lockPath = tempLock(t);
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+  const write = (body) => fs.writeFileSync(lockPath, body);
+
+  assert.equal(releaseLockOwnedBy(lockPath, TOKEN), false, 'no lock: nothing to release');
+
+  // A live holder that is someone else, the case that must never be touched: the pid is
+  // this very process, so nothing but the owner tells the two apart.
+  write(JSON.stringify({ pid: process.pid, owner: 'f'.repeat(32), at: 'now' }));
+  assert.equal(releaseLockOwnedBy(lockPath, TOKEN), false);
+  assert.equal(fs.existsSync(lockPath), true, 'witness:lock-release -- a lock naming another owner was removed');
+
+  for (const body of ['', 'null', '{not json', '{"pid":1}']) {
+    write(body);
+    assert.equal(releaseLockOwnedBy(lockPath, TOKEN), false, `body ${JSON.stringify(body)} names no owner`);
+    assert.equal(fs.existsSync(lockPath), true, 'and is left to the staleness rules');
+  }
+
+  write(JSON.stringify({ pid: process.pid, owner: TOKEN, at: 'now' }));
+  assert.equal(releaseLockOwnedBy(lockPath, 'not-a-token'), false, 'a malformed owner matches nothing');
+  assert.equal(releaseLockOwnedBy(lockPath, TOKEN), true);
+  assert.equal(fs.existsSync(lockPath), false);
+  assert.equal(releaseLockOwnedBy(lockPath, TOKEN), false, 'and a second call finds nothing');
+});
+
+test('releaseLockOwnedBy throws when it cannot even read the lock, rather than calling it released', (t) => {
+  const lockPath = tempLock(t);
+  // A directory where the lock file should be: the read fails with something other than
+  // ENOENT, which is the shape of a lock that exists and cannot be dealt with.
+  fs.mkdirSync(lockPath, { recursive: true });
+  assert.throws(() => releaseLockOwnedBy(lockPath, TOKEN), (error) => error.code !== 'ENOENT');
+  assert.equal(fs.statSync(lockPath).isDirectory(), true, 'and nothing was removed');
 });

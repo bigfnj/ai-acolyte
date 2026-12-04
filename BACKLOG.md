@@ -10,6 +10,15 @@ refuted claims, retracted figures, measurement hazards and standing decisions.
 
 Anything measured says so and names the date. Anything unverified says that too.
 
+**FIXED for the next release (unreleased): a dead Auto Learn worker no longer locks the window
+out.** Reported 2026-12-03 on 1.10.2. The Auto Learn row read `error` ("Auto Learn is mid-scan")
+for about 20 hours. A worker that ended without running its `finally` had left the shared policy
+lock naming the still-live extension host's pid, so scans, the wildcarding pass and local drain
+were refused until the window closed. The runner now gives each worker a lock token and, once
+the thread has exited, removes a lock that still carries it. Each release is logged with how the
+worker ended. Twelve mutations, all FIRED. Evidence and residuals are in the engineering
+record, "A dead Auto Learn worker held the policy lock for the life of the window".
+
 **Auto Learn defaults in [1.10.2](https://github.com/bigfnj/ai-acolyte/releases/tag/v1.10.2).**
 The transcript watcher waits for 120 seconds of quiet. The separate periodic check runs every
 15 minutes. On first activation, the extension updates each explicitly saved former default at
@@ -279,7 +288,16 @@ and accepted the dashboard ownership and guarded-removal changes.
 
 ## Open
 
-Nothing open after the 2026-12-02 extension load audit. A new entry carries its evidence and its date.
+**The real-editor dashboard group fails at "saved-permissions-mixed" on VS Code 1.149.0
+(2026-12-03, not investigated).** `drive-vscode.js --review-runtime yes --dashboard-ui yes` gives
+5 pass, 1 fail. The failing check is "actual dashboard shows Codex-only partial state and adds,
+cancels, and removes independent managed blocks", with "saved-permissions-mixed: dashboard UI
+acknowledgement did not arrive within 60 seconds". The released 1.10.2, as installed on the
+development box, fails identically, so this predates the orphaned-lock fix. The failure
+screenshot shows the Saved permissions quick pick holding `Bash(acolyte-saved-15:*)Codex`: the
+renderer's next keystrokes went into the search box. That suggests the renderer and VS Code
+1.149.0's quick pick disagree, not the extension. 1.10.1 passed this group on 2026-12-02. The
+release-verification tier needs it green, or a recorded decision to accept it.
 
 ---
 

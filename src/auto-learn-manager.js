@@ -1623,7 +1623,11 @@ function createAutoLearnManager(options = {}) {
   // Shared with the extension wildcarding pass so the two writers of
   // settings.json cannot interleave, and so a wildcarding rewrite cannot land
   // between the settings write and the claims write of one application.
-  const { locked } = createPolicyLock({ lockPath, staleMs: lockStaleMs, now });
+  // `lockOwner` is supplied by the extension's worker runner, which removes a lock still
+  // carrying it once this thread has exited (vscode-extension/autoLearnWorkerRunner.js,
+  // releaseAbandonedLock). Absent, as for the CLI and in-process callers, each acquisition
+  // picks its own token as before.
+  const { locked } = createPolicyLock({ lockPath, staleMs: lockStaleMs, now, owner: options.lockOwner });
   const mcpOptions = { ...(options.codexMcpConfigOptions || {}), home, codexHome, workspaceRoot, codexExecutable };
   const codexRuleStore = createCodexRuleStore({ codexHome, home, codexExecutable, target: inventoryTarget, workspaceRoot,
     claimsPath: inventoryClaims, storePath: codexRemovalPath, backupPath: codexBackupPath, snapshot, atomicWrite,
@@ -3122,7 +3126,7 @@ function createAutoLearnManager(options = {}) {
     // off THIS object, so `listCandidates` is absent exactly when `getCandidates`
     // is too, and the fallback could not run. Same for `getStatus` beside `status`.
     // Removed 2026-09-25 with the two dead legs in the extension
-    // (vscode-extension/extension.js:1585-1596#managerStatus, which this note once cited
+    // (vscode-extension/extension.js:1622-1633#managerStatus, which this note once cited
     // as :1032 — a line number that had rotted by 113 lines, which is its own argument
     // against leaving a claim like that unchecked). The rule is pinned by
     // test/auto-learn-manager.test.js: no two keys on this object may be the same

@@ -181,7 +181,7 @@ so catastrophic paths belong in `permissions.deny` — which this extension neve
 
 The Auto Learn card carries **Scan now**, **Review (N)**, **Undo**, **Why prompt?** and
 **Turn on** / **Turn off**, and they post five of the message arms the webview host handles; the switch is at
-`vscode-extension/extension.js:5740#switch`. This sentence has now been wrong three times: twice it
+`vscode-extension/extension.js:5777#switch`. This sentence has now been wrong three times: twice it
 claimed four was the total, once it cited a DESCENDING range, and the correction itself then
 cited the wrong line. The
 second time cited a DESCENDING line range, which is not a range at all.
@@ -244,10 +244,10 @@ automatic workspace export setting.
 
 **Show Codex rules** lists local literal allow, prompt and forbidden rules; confirmed
 removal applies only to supported allow declarations ("Remove this Codex allow rule?",
-`vscode-extension/extension.js:5654#showWarningMessage`).
+`vscode-extension/extension.js:5691#showWarningMessage`).
 Auto Learn remembers removals across workspaces. **Restore Codex rules**
 adds captured missing declarations while preserving current rules and excluding deliberate
-removals (`vscode-extension/extension.js:5450#showCodexRestorePicker`, [restore exclusions](../src/codex-policy-backup.js#L168)). Computed
+removals (`vscode-extension/extension.js:5487#showCodexRestorePicker`, [restore exclusions](../src/codex-policy-backup.js#L168)). Computed
 policy stays read-only. Interrupted writes offer an explicit completion step.
 
 **Review Codex MCP approvals** reviews one observed server/tool pair. Approval changes
@@ -277,6 +277,11 @@ again after this one-time update.
 `permissionWildcarding.autoLearn.codexExecutable` (default `codex`) selects the Codex CLI.
 `permissionWildcarding.autoLearn.workerTimeoutSeconds` (default **300** seconds) limits
 how long the extension waits for one worker operation. Set it to `0` to disable the timeout.
+A worker that misses the deadline is stopped 30 seconds later. If a stopped or crashed worker
+was holding the shared policy lock, the extension removes the lock once the worker has exited.
+It also writes a line to the **Acolyte** output channel saying how the worker ended. Before
+this, the lock stayed until the window closed, and every scan in the meantime reported
+"Auto Learn is mid-scan".
 The full list of all 20 settings is at the end of this file.
 
 **AI Acolyte: Toggle Auto Learn**, and the card's **Turn on** / **Turn off** button, switch

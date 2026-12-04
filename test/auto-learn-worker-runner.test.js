@@ -478,3 +478,176 @@ test('teardown does not wait forever for a thread that cannot be interrupted',
       'witness:worker-reap -- giving up on the answer is not the same as not asking');
     assert.deepEqual(runner.stats(), { deactivating: true, jobs: 0, workers: 0 });
   });
+
+// ── A worker that dies holding the policy lock (2026-12-03) ──────────────────────
+//
+// The manager takes the shared policy lock inside the worker, a worker thread reports
+// the host's pid, and src/policy-lock.js never reclaims a lock whose pid answers. A
+// thread that ends without running its `finally` therefore left Auto Learn, the
+// wildcarding pass and local drain refused until the window closed: about 20 hours on
+// the development box. These tests hold the runner to its half of the fix: hand each
+// worker a token, and after the thread has exited release a lock that still names it.
+// test/auto-learn-orphaned-lock.test.js runs the same path on real threads.
+
+test('each worker is handed its own policy-lock token, and only when something releases it',
+  TEST_TIMEOUT, async () => {
+    const seen = [];
+    const answering = (_filename, workerOptions) => new FakeWorker((worker) => {
+      seen.push(workerOptions.workerData.options);
+      worker.emit('message', { ok: true, result: null });
+      worker.emit('exit', 0);
+    });
+    const runner = createAutoLearnWorkerRunner({
+      workerPath: 'worker.js',
+      optionsProvider: () => ({ mode: 'recommend' }),
+      workerFactory: answering,
+      releaseLock: () => false,
+    });
+    await runner.run('scan');
+    await runner.run('apply');
+    await runner.deactivate();
+    assert.match(String(seen[0].lockOwner), /^[0-9a-f]{32}$/,
+      'witness:lock-token -- the worker was not handed a token src/policy-lock.js accepts');
+    assert.notEqual(seen[0].lockOwner, seen[1].lockOwner, 'one token per worker, never shared');
+    assert.equal(seen[0].mode, 'recommend', 'the provider\'s own options still arrive beside it');
+
+    const plain = createAutoLearnWorkerRunner({
+      workerPath: 'worker.js',
+      optionsProvider: () => ({ mode: 'recommend' }),
+      workerFactory: answering,
+    });
+    await plain.run('scan');
+    await plain.deactivate();
+    assert.equal(Object.hasOwn(seen[2], 'lockOwner'), false,
+      'without a releaseLock nothing could ever match the token, so none is handed out');
+  });
+
+test('a worker that exits without answering has its lock released before its job fails',
+  TEST_TIMEOUT, async () => {
+    const events = [];
+    let handed;
+    const runner = createAutoLearnWorkerRunner({
+      workerPath: 'worker.js',
+      timeoutMs: 60000,
+      workerFactory: (_filename, workerOptions) => {
+        handed = workerOptions.workerData.options.lockOwner;
+        // A thread that stopped without posting anything: process.exit() inside it,
+        // or a terminate() from teardown.
+        return new FakeWorker((worker) => worker.emit('exit', 1));
+      },
+      releaseLock: (owner) => { events.push({ step: 'release', owner }); return true; },
+      onAbandonedLock: (info) => events.push({ step: 'report', info }),
+    });
+    await assert.rejects(
+      runner.run('scan').catch((error) => { events.push({ step: 'rejected' }); throw error; }),
+      /code 1 without a result message/);
+    await runner.deactivate();
+
+    // MUTATION: drop the releaseAbandonedLock call from the 'exit' handler. Nothing is
+    // released and the lock outlives the thread.
+    assert.deepEqual(events.map((event) => event.step), ['release', 'report', 'rejected'],
+      'witness:lock-release -- the lock must be gone by the time the failure reaches the caller, '
+      + 'or the next queued operation meets it');
+    assert.equal(events[0].owner, handed, 'the token released is the one that worker was handed');
+    assert.deepEqual(events[1].info, {
+      operation: 'scan', exitCode: 1, answered: false, timedOut: false, timeoutMs: 60000,
+      error: null, errorCode: null, released: true, releaseError: null,
+    });
+  });
+
+// 'error' settles the job at once, so here the failure can reach the caller a tick before
+// 'exit' releases the lock, and an operation queued behind it may be refused once. That
+// is transient: the release follows on 'exit', where the thread is provably gone.
+test('an out-of-memory abort has its lock released once the thread exits, and the report names it',
+  TEST_TIMEOUT, async () => {
+    const reports = [];
+    const runner = createAutoLearnWorkerRunner({
+      workerPath: 'worker.js',
+      timeoutMs: 60000,
+      workerFactory: () => new FakeWorker((worker) => {
+        const error = new Error('Worker terminated due to reaching memory limit: JS heap out of memory');
+        error.code = 'ERR_WORKER_OUT_OF_MEMORY';
+        worker.emit('error', error);
+        setImmediate(() => worker.emit('exit', 1));
+      }),
+      releaseLock: () => true,
+      onAbandonedLock: (info) => reports.push(info),
+    });
+    assert.match(await outcomeWithin(runner.run('scan')), /memory limit/);
+    assert.ok(await until(() => reports.length === 1),
+      'witness:lock-release -- the aborted thread exited and its lock was not released');
+    await runner.deactivate();
+    assert.deepEqual(reports[0], {
+      operation: 'scan', exitCode: 1, answered: false, timedOut: false, timeoutMs: 60000,
+      error: 'Worker terminated due to reaching memory limit: JS heap out of memory',
+      errorCode: 'ERR_WORKER_OUT_OF_MEMORY', released: true, releaseError: null,
+    });
+  });
+
+test('a timed-out worker keeps its lock until the reaped thread has exited',
+  TEST_TIMEOUT, async () => {
+    const worker = new SilentWorker();
+    const released = [];
+    const reports = [];
+    const runner = createAutoLearnWorkerRunner({
+      workerPath: 'worker.js',
+      timeoutMs: 40,
+      reapGraceMs: 60,
+      workerFactory: () => worker,
+      releaseLock: (owner) => { released.push(owner); return true; },
+      onAbandonedLock: (info) => reports.push(info),
+    });
+
+    assert.match(await outcomeWithin(runner.run('scan')), /did not answer within 40ms/);
+    // MUTATION: release from the deadline callback. A thread past its deadline may be
+    // between two policy writes, and another writer would then interleave with it.
+    assert.deepEqual(released, [],
+      'witness:lock-release -- the lock was released while its thread could still be writing');
+
+    assert.ok(await until(() => worker.terminated && released.length === 1),
+      'witness:lock-release -- the reaped thread exited and its lock was not released. '
+      + `terminated=${worker.terminated} released=${released.length}`);
+    assert.equal(reports.length, 1);
+    assert.equal(reports[0].timedOut, true, 'the report says the deadline ended it');
+    assert.equal(reports[0].timeoutMs, 40);
+    assert.equal(reports[0].released, true);
+    await runner.deactivate();
+  });
+
+test('a clean exit releases nothing and reports nothing', TEST_TIMEOUT, async () => {
+  const asked = [];
+  const reports = [];
+  const runner = createAutoLearnWorkerRunner({
+    workerPath: 'worker.js',
+    workerFactory: () => new FakeWorker((worker) => {
+      worker.emit('message', { ok: true, result: 'done' });
+      worker.emit('exit', 0);
+    }),
+    // What releaseLockOwnedBy answers when the worker's own finally already ran.
+    releaseLock: (owner) => { asked.push(owner); return false; },
+    onAbandonedLock: (info) => reports.push(info),
+  });
+  assert.equal(await runner.run('scan'), 'done');
+  await runner.deactivate();
+  assert.equal(asked.length, 1, 'the check runs on every exit, because a thread cannot say it died holding the lock');
+  assert.deepEqual(reports, [], 'and a lock that was not there is not news');
+});
+
+test('a release that fails is reported, and the job still settles', TEST_TIMEOUT, async () => {
+  const reports = [];
+  const runner = createAutoLearnWorkerRunner({
+    workerPath: 'worker.js',
+    workerFactory: () => new FakeWorker((worker) => worker.emit('exit', 1)),
+    releaseLock: () => {
+      const error = new Error('EPERM: operation not permitted, unlink');
+      error.code = 'EPERM';
+      throw error;
+    },
+    onAbandonedLock: (info) => reports.push(info),
+  });
+  assert.match(await outcomeWithin(runner.run('scan')), /code 1 without a result message/);
+  await runner.deactivate();
+  assert.equal(reports.length, 1, 'a lock still standing must be said, not swallowed');
+  assert.equal(reports[0].released, false);
+  assert.match(reports[0].releaseError, /EPERM/);
+});

@@ -51,6 +51,49 @@ test('Codex inventory and interrupted-removal recovery reach the worker manager'
   assert.equal(run({ operation: 'removeCodexRules', args: [{ resume: true }], options: settings }).changed, false);
 });
 
+// The worker's half of the orphaned-lock fix (2026-12-03): the token the runner puts in
+// workerData.options must be the owner the manager writes into the policy lock, or the
+// host's cleanup after a dead thread can never match it. Observed by intercepting the
+// lock's own create-then-write, because the lock exists only while the call runs.
+function captureLockWrites(t, lockPath) {
+  const writes = [];
+  const fds = new Set();
+  const { openSync, writeFileSync } = fs;
+  fs.openSync = function capturedOpen(file, flags, ...rest) {
+    const fd = openSync.call(this, file, flags, ...rest);
+    if (flags === 'wx' && path.resolve(String(file)) === path.resolve(lockPath)) fds.add(fd);
+    return fd;
+  };
+  fs.writeFileSync = function capturedWrite(file, data, ...rest) {
+    if (typeof file === 'number' && fds.delete(file)) writes.push(String(data));
+    return writeFileSync.call(this, file, data, ...rest);
+  };
+  t.after(() => { fs.openSync = openSync; fs.writeFileSync = writeFileSync; });
+  return writes;
+}
+
+test('the manager writes the runner-supplied token as the policy lock owner', (t) => {
+  const settings = options(t);
+  const lockPath = path.join(settings.home, '.claude', 'wildcarding', 'auto-learn-policy.lock');
+  const lockOwner = 'ab'.repeat(16);
+  const writes = captureLockWrites(t, lockPath);
+
+  run({ operation: 'rebuildManagedHits', options: { ...settings, lockOwner } });
+  assert.equal(writes.length, 1, 'precondition: the operation took the policy lock exactly once');
+  // MUTATION: drop `owner: options.lockOwner` from the manager's createPolicyLock call.
+  assert.equal(JSON.parse(writes[0]).owner, lockOwner,
+    'witness:lock-token -- the manager did not stamp the lock with the token it was handed');
+  assert.equal(fs.existsSync(lockPath), false, 'and released it on the way out');
+
+  // CONTROL: the CLI and in-process callers pass no token, and keep a fresh one each time.
+  run({ operation: 'rebuildManagedHits', options: settings });
+  assert.equal(writes.length, 2);
+  assert.notEqual(JSON.parse(writes[1]).owner, lockOwner);
+
+  assert.throws(() => run({ operation: 'rebuildManagedHits', options: { ...settings, lockOwner: 'nope' } }),
+    /owner must be 32 lowercase hexadecimal/, 'a token that could never match is refused, not written');
+});
+
 test('an unlisted manager method is refused before it runs', (t) => {
   // `status` exists on the manager and is deliberately NOT routed through the
   // worker: it is cheap, read-only, and the UI calls it synchronously. The gate

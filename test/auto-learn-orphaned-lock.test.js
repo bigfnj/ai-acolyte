@@ -65,22 +65,26 @@ function runnerFor(lockPath, ending, extra = {}) {
 
 test('a worker reaped past its deadline does not leave the policy lock behind', TEST_TIMEOUT, async (t) => {
   const lockPath = tempLock(t);
-  const { runner, reports } = runnerFor(lockPath, 'spin', { timeoutMs: 400, reapGraceMs: 200 });
+  // The deadline runs from the moment the Worker is constructed, so it has to outlast the
+  // thread's own start-up. 400 ms did on a desktop and did not on CI's Windows Node 24 leg
+  // (2026-12-04): the thread was reaped before it reached the lock, and the precondition
+  // below failed. 3 s leaves start-up out of the race.
+  const { runner, reports } = runnerFor(lockPath, 'spin', { timeoutMs: 3000, reapGraceMs: 300 });
   t.after(() => runner.deactivate());
 
   const job = runner.run('scan');
   // PRECONDITION, the mechanism itself: the thread holds the lock under THIS process's
   // pid, so no other writer can tell it from a live scan.
-  assert.ok(await until(() => readLock(lockPath) !== null), 'precondition: the worker took the lock');
+  assert.ok(await until(() => readLock(lockPath) !== null, 2500), 'precondition: the worker took the lock');
   assert.equal(readLock(lockPath).pid, process.pid, 'a worker thread writes its host\'s pid');
   assert.equal(canTakeLock(lockPath), 'busy', 'precondition: while it runs, everyone else is refused');
 
-  await assert.rejects(job, /did not answer within 400ms/);
+  await assert.rejects(job, /did not answer within 3000ms/);
   assert.equal(canTakeLock(lockPath), 'busy', 'at the deadline the thread may still be writing, so it keeps the lock');
 
   // MUTATION: drop the releaseAbandonedLock call from the runner's 'exit' handler. The
   // reaped thread's lock stays, naming a pid that answers, and this stays 'busy' for good.
-  assert.ok(await until(() => !fs.existsSync(lockPath)),
+  assert.ok(await until(() => !fs.existsSync(lockPath), 15000),
     'witness:lock-release -- the reaped thread is gone and its lock is still there, naming '
     + `pid ${readLock(lockPath)?.pid}: every later scan reads "mid-scan" until the window closes`);
   assert.equal(canTakeLock(lockPath), 'free');

@@ -10,6 +10,25 @@ refuted claims, retracted figures, measurement hazards and standing decisions.
 
 Anything measured says so and names the date. Anything unverified says that too.
 
+**FIXED for the next release (unreleased): a dead Auto Learn worker no longer locks the window
+out.** Reported 2026-12-03 on 1.10.2. The Auto Learn row read `error` ("Auto Learn is mid-scan")
+for about 20 hours. A worker that ended without running its `finally` had left the shared policy
+lock naming the still-live extension host's pid, so scans, the wildcarding pass and local drain
+were refused until the window closed. The runner now gives each worker a lock token and, once
+the thread has exited, removes a lock that still carries it. Each release is logged with how the
+worker ended. Twelve mutations, all FIRED. Evidence and residuals are in the engineering
+record, "A dead Auto Learn worker held the policy lock for the life of the window".
+
+**FIXED for the next release (unreleased): the real-editor dashboard group failed at
+"saved-permissions-mixed" on VS Code 1.149.0.** Found 2026-12-03.
+`drive-vscode.js --review-runtime yes --dashboard-ui yes` gave 5 pass, 1 fail, with "dashboard
+UI acknowledgement did not arrive within 60 seconds". The released 1.10.2 failed identically, so
+the extension was not the cause. The renderer's `fillInput` selected the quick input's text with
+a bare Ctrl+A key event, which no longer selected on 1.149.0. The second filter was typed onto
+the first, `Bash(acolyte-saved-15:*)Codex`, as the failure screenshot showed. `fillInput` now
+also clears what the box held with Delete and Backspace. The same group then passed 6 of 6
+against the staged fix build, and its Codex-filter screenshot shows `Codex` alone.
+
 **Auto Learn defaults in [1.10.2](https://github.com/bigfnj/ai-acolyte/releases/tag/v1.10.2).**
 The transcript watcher waits for 120 seconds of quiet. The separate periodic check runs every
 15 minutes. On first activation, the extension updates each explicitly saved former default at
@@ -279,7 +298,17 @@ and accepted the dashboard ownership and guarded-removal changes.
 
 ## Open
 
-Nothing open after the 2026-12-02 extension load audit. A new entry carries its evidence and its date.
+**A catch-up scan on the development box ran 219 s against the 300 s worker deadline
+(2026-12-03, measured once, not investigated).** It was the first scan after the
+orphaned-lock outage: 10:40:39 pm to 10:44:18 pm by the lock file and the state file's write
+time, on the installed 1.10.2. It reported 6,427 files and 21,607 observations, with
+562,130,123 bytes still deferred across 9 partial transcripts. The previous good scan, at
+2:14 am, read 242 observations. `autoLearnWorkerRunner.js` sizes its deadline against "a real
+scan on this box measures 117-142 ms", which no longer holds for this corpus after a backlog.
+A scan that crosses the deadline is reaped and its work lost. Before the orphaned-lock fix it
+also locked the window out, which makes a timeout the likely, but unconfirmed, cause of the
+2:25 am orphan. Where the 219 s goes is not measured: transcript reads under the 64 MB ingest
+cap, the Codex history-store check, or state serialisation.
 
 ---
 

@@ -8,6 +8,12 @@ For Claude Code it watches `~/.claude/settings.json` and generalizes individual
 approvals into command families. Auto Learn reads Claude Code and Codex history
 and emits policy in each agent's native format.
 
+**Version 1.10.3 stops a failed Auto Learn worker from locking the window out.** A worker that
+was stopped at its deadline, or crashed, could leave the shared policy lock behind. Every scan
+then reported "Auto Learn is mid-scan" until the window closed, and the wildcarding pass and
+local drain were blocked too. The extension now removes that lock once the worker has exited, and
+writes a line to the **Acolyte** output channel saying how the worker ended.
+
 **Version 1.10.2 spaces out automatic history scans.** By default, Auto Learn waits for
 2 minutes of quiet after the last transcript change. A separate timer checks for missed
 changes every 15 minutes. On upgrade, a saved 20-second quiet period or 5-minute interval
@@ -120,7 +126,7 @@ extension too:
 
 ```bash
 npm run package                                   # builds the .vsix
-code --install-extension ai-acolyte-v1102.vsix
+code --install-extension ai-acolyte-v1103.vsix
 ```
 
 Name the version rather than globbing it. Old builds accumulate in the repo root, they
@@ -171,17 +177,17 @@ Codex rule export remains **experimental**. The feature-by-feature acceptance
 matrix and dated evidence are in
 [`docs/codex-compatibility.md`](docs/codex-compatibility.md).
 
-Version 1.6.0 adds **Show Codex rules** (`vscode-extension/extension.js:3426#showCodexRules`).
+Version 1.6.0 adds **Show Codex rules** (`vscode-extension/extension.js:3463#showCodexRules`).
 It lists local rules and confirms removal of a selected literal allow declaration
-("Remove this Codex allow rule?", `vscode-extension/extension.js:5654#showWarningMessage`). Current Auto Learn builds remember removals across
+("Remove this Codex allow rule?", `vscode-extension/extension.js:5691#showWarningMessage`). Current Auto Learn builds remember removals across
 workspaces. Computed policy remains read-only. This feature is included in the
 1.6.0 package; development checks used isolated staging before release preparation.
 
 Version 1.6.0 also adds **Restore Codex rules**
-(`vscode-extension/extension.js:5450#showCodexRestorePicker`). Restore preserves current rules and deliberate
+(`vscode-extension/extension.js:5487#showCodexRestorePicker`). Restore preserves current rules and deliberate
 removals. The retained catalog lives under the user's `.ai-acolyte/backups` directory
 (`src/auto-learn-manager.js:1431#codexBackupPath`). Codex derived guidance has separate policy and run
-evidence (`src/auto-learn-manager.js:1866#derivedFor`); observed runs are not reported as measured
+evidence (`src/auto-learn-manager.js:1870#derivedFor`); observed runs are not reported as measured
 approval prompts. Actual restore and guidance controls now pass in a staged VS Code
 host, with deliberate no-op controls that fail the intended checks. The detailed
 development evidence and supported boundaries remain in the compatibility document.
@@ -693,7 +699,7 @@ header sha. One write and one read cover both agents, `compiledForAgents` refuse
 when any section is torn, and an agent the compile gives no gates has its block removed. A corpus
 with no `agents:` key compiles byte for byte as it did before the key was read. Nothing
 here registers a `SessionStart` hook; the one automatic recompile trigger is `gatesCorpusWatchers`
-(`vscode-extension/extension.js:3667#gatesCorpusWatchers`), watching `*.md` in every discovered memory store and
+(`vscode-extension/extension.js:3704#gatesCorpusWatchers`), watching `*.md` in every discovered memory store and
 compiling then installing after a 2 s debounce.
 
 Retiring and restoring a single gate is `recall.py --gates-retire` and `--gates-restore`. They

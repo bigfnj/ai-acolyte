@@ -97,6 +97,25 @@ class FailingWorker extends EventEmitter {
   terminate() { return Promise.resolve(0); }
 }
 
+// A worker that dies holding the shared policy lock (2026-12-03): it writes the lock the way
+// the manager does, under this process's pid and the owner token the runner handed it, then
+// exits without answering and without removing it, as a thread ended by terminate() or an
+// out-of-memory abort does. `abandonLockWorkers: N` makes the first N Auto Learn workers this.
+class AbandoningWorker extends EventEmitter {
+  constructor(lockPath, lockOwner) {
+    super();
+    this.leftLock = false;
+    setImmediate(() => {
+      fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+      fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, owner: lockOwner, at: new Date().toISOString() }));
+      this.leftLock = true;
+      this.emit('exit', 1);
+    });
+  }
+
+  terminate() { return Promise.resolve(0); }
+}
+
 // A stand-in for node:https that starts no socket. Every request is recorded and the test
 // drives the response by hand, because the thing under test is WHICH request a cancel
 // reaches — and that is decided by how the redirect follower hands requests back, not by
@@ -183,6 +202,7 @@ function harness(tempHome, options = {}) {
   // the runner's own guard produces the same text.
   const workers = [];
   let failuresLeft = options.failWorkers || 0;
+  let abandonsLeft = options.abandonLockWorkers || 0;
   const statuses = [];
   // Each status-bar message with whether its Disposable was disposed: a message held
   // "until the scan settles" is only observable through that.
@@ -404,6 +424,12 @@ function harness(tempHome, options = {}) {
               .includes(workerOptions.workerData.operation)) return new FakeWorker();
             let worker;
             if (options.wedgeWorker) worker = new WedgedWorker();
+            else if (abandonsLeft > 0) {
+              abandonsLeft -= 1;
+              // Where the manager would put it, from the options the extension handed the worker.
+              const handed = workerOptions.workerData.options;
+              worker = new AbandoningWorker(handed.lockPath, handed.lockOwner);
+            }
             else if (failuresLeft > 0) { failuresLeft -= 1; worker = new FailingWorker(); }
             else worker = new FakeWorker();
             // Which operation it was built for, so a test can tell a second scan from
@@ -1276,6 +1302,41 @@ test('a same-realm re-activate gets a fresh Auto Learn worker runner', TEST_TIME
   }
 });
 
+// The 2026-12-03 report: the Auto Learn row read "error" with "Auto Learn is mid-scan" for
+// about 20 hours, because a worker had died holding the policy lock under this host's pid.
+test('a scan whose worker dies holding the policy lock does not lock the window out', TEST_TIMEOUT, async (t) => {
+  captureConsoleError(t);
+  const home = tempHome(t);
+  const app = harness(home, { settings: { 'autoLearn.enabled': true }, abandonLockWorkers: 1 });
+  const lockPath = path.join(home, '.claude', 'wildcarding', 'auto-learn-policy.lock');
+  try {
+    await app.commands.get('permission-wildcarding.autoLearnScan')();
+    const abandoned = app.workers.find((worker) => worker instanceof AbandoningWorker);
+    assert.ok(abandoned?.leftLock, 'precondition: a scan worker died after writing the lock');
+    assert.match(app.errors.join('\n'), /exited with code 1 without a result message/,
+      'precondition: and that scan failed visibly');
+
+    // MUTATION: drop `releaseLock` from getAutoLearnWorkerRunner's runner options, or point it at
+    // another path. The lock stays, naming this live pid, and every writer is refused.
+    assert.equal(fs.existsSync(lockPath), false,
+      'witness:lock-release -- the dead worker\'s policy lock is still there, so scans, the '
+      + 'wildcarding pass and local drain read "mid-scan" until the window closes');
+    const lines = app.outputChannels.flatMap((channel) => channel.lines);
+    assert.ok(lines.some((line) =>
+      /Auto Learn: released the policy lock a 'scan' worker left behind; it exited with code 1 without answering\./.test(line)),
+    `the release is logged with how the worker ended; the Acolyte channel held:\n${lines.join('\n')}`);
+
+    // And the next scan runs rather than being refused.
+    app.errors.length = 0;
+    app.infos.length = 0;
+    await app.commands.get('permission-wildcarding.autoLearnScan')();
+    assert.deepEqual(app.errors, []);
+    assert.ok(app.infos.some((message) => message.startsWith('Auto Learn:')), 'the next scan ran');
+  } finally {
+    await app.dispose();
+  }
+});
+
 test('a same-realm re-activate repeats a once-per-activation warning', TEST_TIMEOUT, async (t) => {
   // warnOnce dedupes on a module-scope Set that its own comment says is "per
   // activation", and nothing cleared it: neither activate() nor deactivate()
@@ -2131,7 +2192,7 @@ test('a worker still wedged at teardown is failed on its deadline and then reape
     // per reload, plus a `context.subscriptions` that never drains.
     //
     // Terminating earlier is not the fix and is not what this asserts. The
-    // drain-before-terminate order is deliberate (autoLearnWorkerRunner.js:151-154#instant):
+    // drain-before-terminate order is deliberate (autoLearnWorkerRunner.js:194-197#instant):
     // a worker between two policy writes must reach its own result or the
     // manager's JS rollback is lost. The deadline settles the JOB as a failure,
     // which is all the drain needs, and leaves the reaping exactly where it was.

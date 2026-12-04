@@ -17,7 +17,7 @@ const {
 const { createAutoLearnManager } = require('./src/auto-learn-manager');
 const { resolveCodexHome } = require('./src/codex-paths');
 const {
-  createPolicyLock, POLICY_LOCK_CODE, POLICY_LOCK_PATH, POLICY_LOCK_BUSY_MESSAGE,
+  createPolicyLock, releaseLockOwnedBy, POLICY_LOCK_CODE, POLICY_LOCK_PATH, POLICY_LOCK_BUSY_MESSAGE,
 } = require('./src/policy-lock');
 const {
   readEnterpriseBundle, allowedApprovalPolicies, enterprisePolicyAssessment,
@@ -1202,7 +1202,7 @@ function autoSyncRecallIfStale() {
     // Best-effort, but never silent. Three reachable throwers sit inside this try --
     // memoryReport(), recallStatus() and cfg() -- and recording nothing meant the recall
     // index could stop syncing for the life of the window with no trace anywhere.
-    // It also recurs: the startup timer (extension.js:3597#recallSyncTimer) is one-shot, but
+    // It also recurs: the startup timer (extension.js:3634#recallSyncTimer) is one-shot, but
     // memBounce re-enters here on every MEMORY.md write, so a deterministic throw fires again
     // on every trigger and a broken run logged identically to a working one.
     console.error('ai-acolyte: auto recall sync could not run —', err);
@@ -1480,6 +1480,11 @@ function autoLearnManagerOptions(cfg = autoLearnConfig()) {
     threshold: cfg.threshold,
     codexRulesPath: cfg.codexRulesPath, codexExecutable: cfg.codexExecutable,
     workspaceRoot: cfg.workspaceRoot,
+    // Named, not left to the manager's default, because the worker runner releases a
+    // lock a dead worker left at POLICY_LOCK_PATH (getAutoLearnWorkerRunner). Two
+    // derivations of one path could drift apart, and the cleanup would then look at a
+    // file the worker never wrote.
+    lockPath: POLICY_LOCK_PATH,
     // No `codexHistory` here, on purpose. It pinned the Codex root to
     // `sessions/` alone and overrode the manager's default, which also reads
     // `archived_sessions/`: archiving a thread MOVES its rollout there (measured
@@ -1558,9 +1563,41 @@ function getAutoLearnWorkerRunner() {
       // runner outlives every configuration change, so a number would be frozen.
       timeoutMs: autoLearnWorkerTimeoutMs,
       onMutation: () => invalidateAutoLearnManager(),
+      // A worker that dies holding the policy lock leaves it naming this host's pid,
+      // which no other writer will reclaim while the window is open. The runner hands
+      // each worker a token and calls this once the thread has exited.
+      releaseLock: (owner) => releaseLockOwnedBy(POLICY_LOCK_PATH, owner),
+      onAbandonedLock: logAbandonedPolicyLock,
     });
   }
   return autoLearnWorkerRunner;
+}
+
+// One line per release, in the Acolyte channel, because the panel only ever shows the
+// NEXT symptom ("mid-scan") and the extension host log never receives console output.
+// How the worker ended is the one fact the 2026-12-03 diagnosis could not recover.
+function logAbandonedPolicyLock(info) {
+  try {
+    const operation = `'${info?.operation}'`;
+    let how;
+    if (info?.timedOut) {
+      how = `it missed its ${Math.round((info.timeoutMs || 0) / 1000)} s deadline and was ended`;
+    } else if (info?.error) {
+      how = `it failed: ${info.error}${info.errorCode ? ` (${info.errorCode})` : ''}`;
+    } else {
+      how = `it exited with code ${info?.exitCode} ${info?.answered ? 'after answering' : 'without answering'}`;
+    }
+    const line = info?.released
+      ? `Auto Learn: released the policy lock a ${operation} worker left behind; ${how}.`
+      : `Auto Learn: a ${operation} worker left the policy lock behind and it could not be released `
+        + `(${info?.releaseError}); ${how}. Scans, the wildcarding pass and local drain stay blocked `
+        + `until ${POLICY_LOCK_PATH} is removed.`;
+    const channel = sharedChannel();
+    if (channel) channel.appendLine(`[${new Date().toISOString()}] ${line}`);
+    else console.warn(`ai-acolyte: ${line}`);
+  } catch (error) {
+    console.error('ai-acolyte: could not log a released policy lock -', error);
+  }
 }
 
 function runAutoLearnWorker(operation, ...args) {
@@ -1590,7 +1627,7 @@ function runAutoLearnWorker(operation, ...args) {
 // manager now refuses to carry two names for one function and a test says so.
 //
 // The `?.` and the {} are NOT the same thing and stay: getAutoLearnManager() is nulled
-// for the whole of deactivate() (extension.js:7502#autoLearnManager), so a refresh
+// for the whole of deactivate() (extension.js:7539#autoLearnManager), so a refresh
 // racing a teardown really can arrive here with nothing.
 function managerStatus(manager) {
   return typeof manager?.status === 'function' ? manager.status() : {};
@@ -1661,7 +1698,7 @@ function autoLearnEvidence(fresh = false) {
 // that DID return, reporting that part of the corpus was unreadable, and they
 // were visible nowhere in the UI while `bin/wildcard-perms --learn scan` printed
 // every one of them. That is the exact shape of the defect that sat unnoticed for
-// eight days (src/auto-learn-manager.js:2897-2899#errors: "`errors` was computed here
+// eight days (src/auto-learn-manager.js:2901-2903#errors: "`errors` was computed here
 // all along and then not returned, so a file that failed every scan for eight
 // days was invisible"). Surfacing it in the CLI and not in the panel most users
 // live in only moves where it hides.
@@ -1849,12 +1886,12 @@ async function runAutoLearnScan(manual = false, userInitiated = false) {
     return null;
   } finally {
     // Only if this scan still owns the latch. deactivate() guards its own clear the
-    // same way (extension.js:7566#autoLearnBusy) and that guard was UNFALSIFIABLE until
+    // same way (extension.js:7603#autoLearnBusy) and that guard was UNFALSIFIABLE until
     // this one existed — deleting it left the suite green, because this line cleared the
     // latch for it on every path. Both halves are needed and the pair is one rule.
     //
     // The hole: two scans really can overlap, because activate() releases the latch
-    // unconditionally so that a wedged predecessor cannot strand it (extension.js:3295#autoLearnBusy).
+    // unconditionally so that a wedged predecessor cannot strand it (extension.js:3332#autoLearnBusy).
     // One boolean cannot track two, so whichever settles FIRST used to clear it, and a
     // predecessor settling after a re-activate opened "already running" for a scan
     // that was still running. A second worker was then dispatched against it.

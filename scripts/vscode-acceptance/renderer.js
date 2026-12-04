@@ -352,10 +352,19 @@ async function main() {
       ...(text === undefined ? {} : { text, unmodifiedText: text }) });
     await client.call('Input.dispatchKeyEvent', { type: 'keyUp', key: keyName, code, windowsVirtualKeyCode: virtualKey });
   }
+  // Ctrl+A alone stopped selecting the quick input's text on VS Code 1.149.0 (2026-12-03): the
+  // saved-permissions case typed its second filter onto its first, `Bash(acolyte-saved-15:*)Codex`,
+  // and timed out waiting for "Codex". So whatever the box still holds is cleared with Delete and
+  // then Backspace, once per character it held, keys VS Code does not bind in a quick input. The
+  // click can leave the caret anywhere in the text, which is why both are needed. Where Ctrl+A does
+  // select, the first Delete clears the selection and the rest change nothing.
   async function fillInput(picker, value) {
     await click(picker.input);
     await client.call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
     await client.call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
+    const held = String(picker.inputValue || '').length;
+    for (let index = 0; index < held; index += 1) await key('Delete', 'Delete', 46);
+    for (let index = 0; index < held; index += 1) await key('Backspace', 'Backspace', 8);
     await client.call('Input.insertText', { text: value });
   }
   async function exactPicker(title, preceding = []) {

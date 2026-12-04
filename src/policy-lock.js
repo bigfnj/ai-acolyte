@@ -58,6 +58,16 @@ function lockAgeMs(stat) {
 // policy lock at POLICY_LOCK_PATH must stay that way: the hook's drain, withPolicyLock and
 // Auto Learn share it with a ten-minute window sized for a full transcript scan, and a scan
 // that runs longer than that is still a live writer of settings.json.
+//
+// `owner` fixes the owner token this lock writes, instead of a fresh random one per
+// acquisition. It exists for a holder that can die without running its `finally`: an
+// Auto Learn worker thread ended by terminate() or by running out of memory. A worker
+// thread reports its HOST's pid, and the host lives on, so the lock it leaves behind
+// names a live pid and is honoured until that window closes (2026-12-03: one window
+// refused every scan for about 20 hours). The host picks the token, hands it to the
+// worker, and after the thread has exited removes the lock only if it still carries
+// that token (releaseLockOwnedBy below). A dead thread cannot be writing, so this does
+// not loosen the rule above: no live writer's lock is ever reclaimed.
 function createPolicyLock(options = {}) {
   const lockPath = options.lockPath;
   if (!lockPath) throw new Error('A policy lock requires a lock path');
@@ -67,13 +77,17 @@ function createPolicyLock(options = {}) {
   const busy = typeof options.busyMessage === 'function'
     ? options.busyMessage
     : () => POLICY_LOCK_BUSY_MESSAGE;
+  // Refused rather than replaced with a random token: a malformed owner means the host
+  // that supplied it can never match the lock afterwards, which is the leak this exists
+  // to close, and it would go back to being silent.
+  const fixedOwner = options.owner ?? null;
+  if (fixedOwner !== null && !isOwnerToken(fixedOwner)) {
+    throw new TypeError('A policy lock owner must be 32 lowercase hexadecimal characters');
+  }
 
   function removeOwnedLock(owner) {
     try {
-      const metadata = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-      if (metadata.owner !== owner) return false;
-      fs.unlinkSync(lockPath);
-      return true;
+      return releaseLockOwnedBy(lockPath, owner);
     } catch {
       return false;
     }
@@ -156,7 +170,7 @@ function createPolicyLock(options = {}) {
   // so its recovery and ownership rules cannot drift from the lease form.
   function acquire() {
     fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-    const owner = crypto.randomBytes(16).toString('hex');
+    const owner = fixedOwner || newOwnerToken();
     for (let attempt = 0; attempt < 2; attempt += 1) {
       let fd;
       let created = false;
@@ -250,6 +264,46 @@ function honourFor(stat, staleMs) {
   return stat.size === 0 ? Math.min(staleMs, ZERO_BYTE_GRACE_MS) : staleMs;
 }
 
+const OWNER_TOKEN = /^[0-9a-f]{32}$/;
+
+function isOwnerToken(value) {
+  return typeof value === 'string' && OWNER_TOKEN.test(value);
+}
+
+function newOwnerToken() {
+  return crypto.randomBytes(16).toString('hex');
+}
+
+// Remove the lock at `lockPath` if, and only if, it names `owner`.
+//
+// true: it named `owner` and is gone. false: there was no lock, or it named someone
+// else, or it held nothing readable as an owner (a zero-byte or foreign file is left to
+// the staleness rules in recoverLock). Throws when the lock DID name `owner` and could
+// not be removed, or could not be read for a reason other than its absence, so that a
+// host cleaning up after a dead worker can say the lock is still there instead of
+// reporting a release that did not happen. A lease's own release() goes through
+// removeOwnedLock, which keeps its old answer of false for every failure.
+function releaseLockOwnedBy(lockPath, owner) {
+  if (!isOwnerToken(owner)) return false;
+  let text;
+  try {
+    text = fs.readFileSync(lockPath, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+  let metadata = {};
+  try { metadata = Object(JSON.parse(text)); } catch { return false; }
+  if (metadata.owner !== owner) return false;
+  try {
+    fs.unlinkSync(lockPath);
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+  return true;
+}
+
 // DEFAULT_POLICY_LOCK_STALE_MS was exported here and imported nowhere. The test
 // it looked like it existed for did not exist either; that gap is now closed
 // behaviourally in test/policy-lock.test.js, which reclaims a nine-minute-old
@@ -258,6 +312,7 @@ function honourFor(stat, staleMs) {
 // change to how the constant is used.
 module.exports = {
   createPolicyLock,
+  releaseLockOwnedBy,
   POLICY_LOCK_CODE,
   POLICY_LOCK_PATH,
   POLICY_LOCK_BUSY_MESSAGE,

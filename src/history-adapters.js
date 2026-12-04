@@ -1879,7 +1879,7 @@ function readRange(file, start, length, chunk = READ_CHUNK_BYTES) {
     // failure (EBADF after an interrupted read, EIO on a disconnected share)
     // would land there instead of the EACCES or ERR_OUT_OF_RANGE that says what
     // actually went wrong, and the descriptor is already unusable either way.
-    // `src/policy-lock.js:176#closeSync` and `atomicWrite` in auto-learn-manager.js wrap
+    // `src/policy-lock.js:190#closeSync` and `atomicWrite` in auto-learn-manager.js wrap
     // theirs for the same reason; this was the one that did not.
     try { fs.closeSync(descriptor); } catch {}
   }
@@ -2040,7 +2040,7 @@ function continuedFingerprint(prior, size) {
 // `session_meta` line. An append slice starts at `prior.size - overlapBytes`,
 // so the head is absent, both stay undefined, and the manager then drops the
 // observation outright when a workspace root is configured
-// (`src/auto-learn-manager.js:2618#within`, `within(root, undefined) === false`) --
+// (`src/auto-learn-manager.js:2622#within`, `within(root, undefined) === false`) --
 // or keeps it under a SECOND identity, because `session` is part of `identityParts`
 // (`src/history-adapters.js:121-123#identityParts`). Two ids for one call defeat the
 // `observationHashes` dedupe and inflate `counts.success`, which is what gates auto-safe apply.

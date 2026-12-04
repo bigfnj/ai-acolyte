@@ -8,6 +8,12 @@ For Claude Code it watches `~/.claude/settings.json` and generalizes individual
 approvals into command families. Auto Learn reads Claude Code and Codex history
 and emits policy in each agent's native format.
 
+**Version 1.10.3 stops a failed Auto Learn worker from locking the window out.** A worker that
+was stopped at its deadline, or crashed, could leave the shared policy lock behind. Every scan
+then reported "Auto Learn is mid-scan" until the window closed, and the wildcarding pass and
+local drain were blocked too. The extension now removes that lock once the worker has exited, and
+writes a line to the **Acolyte** output channel saying how the worker ended.
+
 **Version 1.10.2 spaces out automatic history scans.** By default, Auto Learn waits for
 2 minutes of quiet after the last transcript change. A separate timer checks for missed
 changes every 15 minutes. On upgrade, a saved 20-second quiet period or 5-minute interval
@@ -120,7 +126,7 @@ extension too:
 
 ```bash
 npm run package                                   # builds the .vsix
-code --install-extension ai-acolyte-v1102.vsix
+code --install-extension ai-acolyte-v1103.vsix
 ```
 
 Name the version rather than globbing it. Old builds accumulate in the repo root, they

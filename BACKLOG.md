@@ -288,6 +288,18 @@ and accepted the dashboard ownership and guarded-removal changes.
 
 ## Open
 
+**A catch-up scan on the development box ran 219 s against the 300 s worker deadline
+(2026-12-03, measured once, not investigated).** It was the first scan after the
+orphaned-lock outage: 10:40:39 pm to 10:44:18 pm by the lock file and the state file's write
+time, on the installed 1.10.2. It reported 6,427 files and 21,607 observations, with
+562,130,123 bytes still deferred across 9 partial transcripts. The previous good scan, at
+2:14 am, read 242 observations. `autoLearnWorkerRunner.js` sizes its deadline against "a real
+scan on this box measures 117-142 ms", which no longer holds for this corpus after a backlog.
+A scan that crosses the deadline is reaped and its work lost. Before the orphaned-lock fix it
+also locked the window out, which makes a timeout the likely, but unconfirmed, cause of the
+2:25 am orphan. Where the 219 s goes is not measured: transcript reads under the 64 MB ingest
+cap, the Codex history-store check, or state serialisation.
+
 **The real-editor dashboard group fails at "saved-permissions-mixed" on VS Code 1.149.0
 (2026-12-03, not investigated).** `drive-vscode.js --review-runtime yes --dashboard-ui yes` gives
 5 pass, 1 fail. The failing check is "actual dashboard shows Codex-only partial state and adds,

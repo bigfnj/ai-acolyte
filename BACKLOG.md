@@ -19,6 +19,16 @@ the thread has exited, removes a lock that still carries it. Each release is log
 worker ended. Twelve mutations, all FIRED. Evidence and residuals are in the engineering
 record, "A dead Auto Learn worker held the policy lock for the life of the window".
 
+**FIXED for the next release (unreleased): the real-editor dashboard group failed at
+"saved-permissions-mixed" on VS Code 1.149.0.** Found 2026-12-03.
+`drive-vscode.js --review-runtime yes --dashboard-ui yes` gave 5 pass, 1 fail, with "dashboard
+UI acknowledgement did not arrive within 60 seconds". The released 1.10.2 failed identically, so
+the extension was not the cause. The renderer's `fillInput` selected the quick input's text with
+a bare Ctrl+A key event, which no longer selected on 1.149.0. The second filter was typed onto
+the first, `Bash(acolyte-saved-15:*)Codex`, as the failure screenshot showed. `fillInput` now
+also clears what the box held with Delete and Backspace. The same group then passed 6 of 6
+against the staged fix build, and its Codex-filter screenshot shows `Codex` alone.
+
 **Auto Learn defaults in [1.10.2](https://github.com/bigfnj/ai-acolyte/releases/tag/v1.10.2).**
 The transcript watcher waits for 120 seconds of quiet. The separate periodic check runs every
 15 minutes. On first activation, the extension updates each explicitly saved former default at
@@ -299,17 +309,6 @@ A scan that crosses the deadline is reaped and its work lost. Before the orphane
 also locked the window out, which makes a timeout the likely, but unconfirmed, cause of the
 2:25 am orphan. Where the 219 s goes is not measured: transcript reads under the 64 MB ingest
 cap, the Codex history-store check, or state serialisation.
-
-**The real-editor dashboard group fails at "saved-permissions-mixed" on VS Code 1.149.0
-(2026-12-03, not investigated).** `drive-vscode.js --review-runtime yes --dashboard-ui yes` gives
-5 pass, 1 fail. The failing check is "actual dashboard shows Codex-only partial state and adds,
-cancels, and removes independent managed blocks", with "saved-permissions-mixed: dashboard UI
-acknowledgement did not arrive within 60 seconds". The released 1.10.2, as installed on the
-development box, fails identically, so this predates the orphaned-lock fix. The failure
-screenshot shows the Saved permissions quick pick holding `Bash(acolyte-saved-15:*)Codex`: the
-renderer's next keystrokes went into the search box. That suggests the renderer and VS Code
-1.149.0's quick pick disagree, not the extension. 1.10.1 passed this group on 2026-12-02. The
-release-verification tier needs it green, or a recorded decision to accept it.
 
 ---
 

@@ -3282,8 +3282,8 @@ installed VSIX. The acceptance badge assertion (`scripts/vscode-acceptance/rende
 updated to the new row text, but it was not run. (Superseded 2026-10-20: it ran. `drive-vscode.js
 --review-runtime yes --dashboard-ui yes` passed 6 of 6 against the installed 1.9.0 on VS Code
 1.142.0, per "The 1.9.0 backlog clearance (2026-10-20)" below. That group cannot pass without the
-Scan case (`scripts/vscode-acceptance/renderer.js:1962#completedAutoLearn`), and
-`scripts/vscode-acceptance/renderer.js:662#driveAutoLearn` checks in that case, before its click,
+Scan case (`scripts/vscode-acceptance/renderer.js:1971#completedAutoLearn`), and
+`scripts/vscode-acceptance/renderer.js:671#driveAutoLearn` checks in that case, before its click,
 that the badge reads "disabled · Turn on".)
 
 ## Spawn timing under load: what a timing capture found (2026-10-20)

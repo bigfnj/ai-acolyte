@@ -108,6 +108,10 @@ What is in them:
 is pictured. Owner decision 2026-09-27: **re-capture later**; the set stays as it is until
 then.
 
+`08-tracking.png` was removed on 2026-12-04, by the owner's decision, when the README was cut
+down: it was the one image that showed the username and an unrelated project's path, and no
+document used it. Removing it from the tree does not remove it from git history.
+
 ## Phase 5, the local checkout directory: BLOCKED, and the script is written
 
 Renaming `D:\.ai-work\projects\permission-wildcarding` to `...\ai-acolyte` could not be

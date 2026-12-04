@@ -10,7 +10,54 @@ refuted claims, retracted figures, measurement hazards and standing decisions.
 
 Anything measured says so and names the date. Anything unverified says that too.
 
-**FIXED for the next release (unreleased): a dead Auto Learn worker no longer locks the window
+**Released 2026-12-04 as [1.10.3](https://github.com/bigfnj/ai-acolyte/releases/tag/v1.10.3).**
+The annotated tag points to `02fe768`, the merge of [PR #2](https://github.com/bigfnj/ai-acolyte/pull/2).
+
+CI on the PR:
+
+- The first run, 47293232805, failed one job, Windows Node 24. The new real-thread test's 400 ms
+  deadline lost a race with thread start-up, and its precondition failed. `f1996d3` gives it 3 s,
+  and mutation M1 still fires on it.
+- All eight jobs then passed on the PR (47293873176) and on main after the merge (47294363920).
+
+The [Release VSIX workflow](https://github.com/bigfnj/ai-acolyte/actions/runs/47294791292) ran on
+the release event:
+
+- Its tests: 2,204 tests, 2,110 pass, 0 fail, 94 skips.
+- The release-pruning step deleted the v1.10.0 release and kept its tag.
+- The published `ai-acolyte-v1103.vsix` has SHA-256
+  `a0ca8d2a5ae6dc1e903c01ab044b78606020160f902718a4b2968d6076b3b898`.
+- All 69 entries match the local Windows build after normalizing text line endings. As a control,
+  the same comparison against the installed 1.10.2 reports 11 differing files.
+
+The published VSIX, unpacked and driven directly:
+
+- `drive-installed.js` 17/17.
+- `drive-vscode.js` dashboard group 6/6, which includes the default and review checks.
+- The features group 7/7.
+
+Before tagging, on the same box:
+
+- The suite: 2,198 pass, 0 fail, 6 skips. Masked: 2,168 pass, 0 fail, 36 skips.
+- Smoke 18/18 from the release worktree. `recall-py.sh` ALL PASS. `recall.py --lint` exit 0.
+  Line references 307/307.
+- The local VSIX: 17/17, and the real-editor groups 4/4, 5/5, 6/6 and 7/7.
+
+An earlier full run under heavy load (another process took about 3.4 cores) failed four tests:
+
+- a line-reference slip from the renderer edit, then fixed;
+- two `EPERM` temp-folder cleanups, which passed on rerun;
+- `probe-user-hooks.test.js` "a process the tree kill cannot reach does not keep the probe from
+  finishing". This one failed identically on unmodified `origin/main` under the same load, and
+  passed at `--test-concurrency=4`.
+
+Not yet done:
+
+- Installing on the development box, and `scripts/verify-release.ps1` after the reload, both the
+  owner's.
+- Moving the live-hook worktree to `v1.10.3` on the machine whose `settings.json` registers it.
+
+**FIXED in 1.10.3: a dead Auto Learn worker no longer locks the window
 out.** Reported 2026-12-03 on 1.10.2. The Auto Learn row read `error` ("Auto Learn is mid-scan")
 for about 20 hours. A worker that ended without running its `finally` had left the shared policy
 lock naming the still-live extension host's pid, so scans, the wildcarding pass and local drain
@@ -19,7 +66,7 @@ the thread has exited, removes a lock that still carries it. Each release is log
 worker ended. Twelve mutations, all FIRED. Evidence and residuals are in the engineering
 record, "A dead Auto Learn worker held the policy lock for the life of the window".
 
-**FIXED for the next release (unreleased): the real-editor dashboard group failed at
+**FIXED in 1.10.3: the real-editor dashboard group failed at
 "saved-permissions-mixed" on VS Code 1.149.0.** Found 2026-12-03.
 `drive-vscode.js --review-runtime yes --dashboard-ui yes` gave 5 pass, 1 fail, with "dashboard
 UI acknowledgement did not arrive within 60 seconds". The released 1.10.2 failed identically, so

@@ -555,10 +555,10 @@ test('the root manifest cannot be published by accident', () => {
 });
 
 test("the README's install command names the version a build actually produces", () => {
-  // README.md tells the reader to name the version rather than glob it, because
+  // docs/guide.md tells the reader to name the version rather than glob it, because
   // `ai-acolyte-v*.vsix` can hand VS Code an older leftover and
   // installing an equal or lower version is a silent no-op. That advice only works
-  // if the version in the command is the one packaging writes.
+  // if the version in README.md's install command is the one packaging writes.
   //
   // It went stale: the command still read 1.5.2 at 1.5.4, naming a file no longer
   // in the tree. scripts/check-version-sync.mjs was green throughout -- it reads

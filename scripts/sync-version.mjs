@@ -19,7 +19,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const MANIFESTS = ['vscode-extension/package.json', 'package.json'];
-// Not exported since 2026-10-14 (v1.6.2 audit): nothing imported it. README.md cites
+// Not exported since 2026-10-14 (v1.6.2 audit): nothing imported it. docs/guide.md cites
 // this line, which is a reference, not a consumer, and syncVersion, its one reader, is
 // what test/release-version.test.js drives; emptying the list fails two of its tests.
 

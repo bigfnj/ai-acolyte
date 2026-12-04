@@ -1,6 +1,6 @@
 'use strict';
 
-// A path-rooted executable is left verbatim by the wildcarding pass, as the README
+// A path-rooted executable is left verbatim by the wildcarding pass, as docs/guide.md
 // says. Until 2026-10-13 the check only recognised a path that OPENED with `/`, `\`,
 // `./`, `../`, `.\` or a drive letter followed by a separator, so `~/bin/tool x`
 // became `Bash(~/bin/tool *)`, `.venv/bin/python x.py` became

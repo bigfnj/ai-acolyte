@@ -1,5 +1,5 @@
 'use strict';
-// scripts/probe-user-hooks.js reproduces the 2026-10-19 measurement behind README.md's
+// scripts/probe-user-hooks.js reproduces the 2026-10-19 measurement behind docs/guide.md's
 // "no user hooks at all" reading of allowManagedHooksOnly. It runs real Claude Code turns, so
 // these tests never run a real claude: they check its argument handling, the canary settings it
 // registers, that it refuses without --run-claude (a stub claude records every call, and none

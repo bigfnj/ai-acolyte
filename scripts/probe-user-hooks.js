@@ -19,7 +19,7 @@
 //        project-local   in that directory's `.claude/settings.local.json`.
 //      Each run reports whether its canary fired and whether the Write landed.
 //
-// WHY IT EXISTS. README.md ("Design principle: watch the cause, do not hook the event") and
+// WHY IT EXISTS. docs/guide.md ("Design principle: watch the cause, do not hook the event") and
 // docs/claude-code-permissions.md say that where a managed policy sets `allowManagedHooksOnly`,
 // no user hook ran on the three events tried (PreToolUse, PostToolUse, UserPromptSubmit),
 // measured on 2026-10-19 with Claude Code 2.1.293 and 2.1.301. Those runs were made by hand and

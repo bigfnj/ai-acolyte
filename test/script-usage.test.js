@@ -35,8 +35,11 @@ test('every runtime harness and driver names its own invocation', () => {
   assert.deepEqual(missing, [], `no usage line in: ${missing.join(', ')}`);
 });
 
-test("the README's release checklist runs the suite with node:sqlite masked", () => {
-  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+test("the guide's release checklist runs the suite with node:sqlite masked", () => {
+  // The checklist moved from README.md to docs/guide.md on 2026-12-04, with the rest of the
+  // build and release notes. indexOf answers -1 for a heading that is gone, and slice(-1) is
+  // the last character, so the block match below is what fails if the section moves again.
+  const readme = fs.readFileSync(path.join(ROOT, 'docs', 'guide.md'), 'utf8');
   const section = readme.slice(readme.indexOf('### Build, test, release'));
   const block = /```bash\r?\n([\s\S]*?)```/.exec(section);
   assert.ok(block, 'the checklist block moved');

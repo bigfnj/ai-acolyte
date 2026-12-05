@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Stage current development code without changing versions, generated mirrors,
 // build stamps, VSIX files or installed extensions.
-//   node scripts/stage-extension.mjs --out D:/.ai-work/scratch/<unique>/extension
+//   node scripts/stage-extension.mjs --out A:/scratch/<unique>/extension
 
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';

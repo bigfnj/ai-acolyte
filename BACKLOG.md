@@ -357,6 +357,26 @@ also locked the window out, which makes a timeout the likely, but unconfirmed, c
 2:25 am orphan. Where the 219 s goes is not measured: transcript reads under the 64 MB ingest
 cap, the Codex history-store check, or state serialisation.
 
+**`test/dashboard-project-trust.test.js` "the Codex version probe a push started pushes once
+when it lands, and then stops" can fail under load (2026-12-04, seen once by name).** After
+opening the gate, the test waits for any new push, not the probe's own, so an unrelated
+dashboard push that lands first leaves the next assertion reading a blank `codexMemory.cli`
+(`null !== '0.161.0'`, after 6.8 s). It failed inside a `scripts/verify-release.ps1` run that
+started minutes after a window reload, with the extension scanning; the file then passed alone
+3 of 3. An earlier full run in that session failed unnamed and may have been the same test.
+Likely fix: wait for a post whose `codexMemory.cli` is set, then assert the push count.
+
+**A rule-use count ended without publishing and said why only on the dashboard (2026-12-04,
+once, not investigated).** On the installed 1.10.3 the count started at 5:16:57 pm held
+`rule-usage.lock` for 13.5 minutes and released it at 5:30:31 pm, but `rule-usage.json` kept
+its 1:59 pm write and no incomplete marker appeared. `settings.json` had not changed since
+1:40 pm, which rules out `stale`, and the saved result was older, which rules out
+`superseded`. That leaves a worker that exited without answering or a lost lease; the host's
+working set rose from 753 MB to 1,341 MB during the count. The outcome is kept only in
+`ruleUsageError` in `vscode-extension/extension.js`, shown on the Saved permissions card and
+never written to the Acolyte channel. The comment on `countOffThread` says a pass takes about
+10 s.
+
 ---
 
 ## Deliberately not here

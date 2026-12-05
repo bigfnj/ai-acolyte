@@ -70,6 +70,7 @@ $genFile  = Join-Path $env:USERPROFILE '.claude\gates.generated.md'
 $settings = Join-Path $env:USERPROFILE '.claude\settings.json'
 $cli      = Join-Path $repo 'bin\wildcard-perms'
 $recall   = Join-Path $repo 'memory\recall.py'
+$modelDir = Join-Path $env:USERPROFILE '.claude\wildcarding\models'
 
 # Read this BEFORE any check runs. The CLI section below calls `--gates refresh`, which
 # recompiles and so resets this timestamp -- the script would otherwise destroy the only
@@ -141,9 +142,31 @@ $testFiles = @(Get-ChildItem (Join-Path $repo 'test\*.test.js') | ForEach-Object
 if ($testFiles.Count -eq 0) {
     Check 'test files found' $false 'no test\*.test.js -- wrong repo path?'
 } else {
-    & node --test @testFiles | Out-Null
-    $ok = ($LASTEXITCODE -eq 0)
-    Check 'node --test (all files)' $ok "$($testFiles.Count) files, exit $LASTEXITCODE"
+    # The suite's report goes to a TAP file, not to Out-Null. Discarding it left a red board
+    # that said "exit 1" and nothing else: on 2026-12-04 one run failed two minutes after a
+    # window reload, its rerun passed, and the failing test could never be named. A failure
+    # now prints each `not ok` line and keeps the log; a pass deletes it.
+    $suiteLog = Join-Path ([IO.Path]::GetTempPath()) ('acolyte-verify-suite-{0}.tap' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    & node --test --test-reporter=tap "--test-reporter-destination=$suiteLog" @testFiles
+    $suiteCode = $LASTEXITCODE
+    $ok = ($suiteCode -eq 0)
+    Check 'node --test (all files)' $ok "$($testFiles.Count) files, exit $suiteCode"
+    if ($ok) {
+        Remove-Item -LiteralPath $suiteLog -ErrorAction SilentlyContinue
+    } else {
+        $notOk = @()
+        if (Test-Path -LiteralPath $suiteLog) {
+            $notOk = @(Get-Content -LiteralPath $suiteLog -Encoding UTF8 |
+                Where-Object { ($_ -match '^\s*not ok \d+ - ') -and ($_ -notmatch '# TODO') } |
+                ForEach-Object { ($_ -replace '^\s*not ok \d+ - ', '').Trim() })
+            Write-Host "          log kept: $suiteLog"
+        } else {
+            Write-Host "          no TAP log was written to $suiteLog"
+        }
+        if ($notOk.Count -eq 0) { Write-Host '          the log names no failing test; read it for the cause' }
+        foreach ($name in @($notOk | Select-Object -First 15)) { Write-Host "          not ok: $name" }
+        if ($notOk.Count -gt 15) { Write-Host "          ... and $($notOk.Count - 15) more" }
+    }
 }
 
 # ----------------------------------------------------------- installer safety
@@ -409,16 +432,32 @@ if (-not (Test-Path $py)) {
     if (-not $RecallProbes) {
         Note 'recall probes' 'skipped -- set PW_RECALL_PROBES to "query=>expected;..." to check retrieval'
     } else {
+        # recall.py takes its model from RECALL_MODEL_DIR, else from memory\models beside itself
+        # (memory/recall.py:281#RECALL_MODEL_DIR). The .onnx is gitignored, so a worktree or a
+        # fresh clone holds only the vocab there, and on 2026-12-04 every probe failed on
+        # "bge-small.onnx not found" while retrieval itself was fine. The extension looks in the
+        # stable home before any checkout (vscode-extension/extension.js:728#recallModelCandidates),
+        # so the probes do too, unless RECALL_MODEL_DIR is already set. The board says which.
+        $savedModelDir = $env:RECALL_MODEL_DIR
+        $stableReady = (Test-Path (Join-Path $modelDir 'bge-small.onnx')) -and (Test-Path (Join-Path $modelDir 'bge-small.vocab.txt'))
+        if ($savedModelDir) {
+            Note 'recall probe model' "RECALL_MODEL_DIR, as set: $savedModelDir"
+        } elseif ($stableReady) {
+            $env:RECALL_MODEL_DIR = $modelDir
+            Note 'recall probe model' "the stable home: $modelDir"
+        } else {
+            Note 'recall probe model' 'memory\models in this checkout; the stable home has no complete model'
+        }
         foreach ($probe in $RecallProbes) {
             $hit = (& $py $recall $probe.k -k 3) -join "`n"
             Check "recall finds $($probe.v)" ($hit -match [regex]::Escape($probe.v)) "query: '$($probe.k)'"
         }
+        $env:RECALL_MODEL_DIR = $savedModelDir
     }
 }
 
 # ------------------------------------------------------------------- env bits
 Section 'Environment'
-$modelDir = Join-Path $env:USERPROFILE '.claude\wildcarding\models'
 Check 'recall model at the stable home' `
     ((Test-Path (Join-Path $modelDir 'bge-small.onnx')) -and (Test-Path (Join-Path $modelDir 'bge-small.vocab.txt'))) `
     $modelDir

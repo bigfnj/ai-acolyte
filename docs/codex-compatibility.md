@@ -51,7 +51,7 @@ seven real-editor groups with 16 actual UI cases, and 14 simulated packaged-hand
 checks. Its full source suite passes 1,080 tests, with two platform/capability skips
 and zero failures (`acolyte-features-suite-8PZgWe/report.json`). No source/test drift
 occurred during that run. The final editor evidence and artifact comparison are under
-`D:/.ai-work/scratch/acolyte-release-1.6.0/native` in `result.json` and
+`A:/scratch/acolyte-release-1.6.0/native` in `result.json` and
 `artifact-provenance.json`.
 
 Release checks also pass 17 live CLI/hook smoke checks, 16 installer checks under
@@ -61,12 +61,12 @@ and publication; later hosted results belong to the commit and release run.
 
 ### Final combined development check
 
-Stage C at `D:/.ai-work/scratch/acolyte-combined-dev-20260928-c/extension` contains
+Stage C at `A:/scratch/acolyte-combined-dev-20260928-c/extension` contains
 52 verified files, aggregate SHA256
 `3074c8ae9a60623d40c93f32ba6ff6329890a18b3d902917a40731866d41ae73`.
 The full source suite passes 1,082 tests: 1,080 pass, two platform/capability skips,
 zero failures, and no source/test changes during the run. The report is
-`D:/.ai-work/scratch/acolyte-features-suite-gZjx2V/report.json`.
+`A:/scratch/acolyte-features-suite-gZjx2V/report.json`.
 
 This combined stage passes all seven native gate/MCP-receipt editor groups, with 16
 actual UI actions/status observations. Eight relevant routing/helper/UI modules and the
@@ -91,7 +91,7 @@ Native gate Stage B contains 52 files, aggregate
 Six fresh default/custom-home Codex sessions load complete installed/refreshed bodies
 and confirm absence after removal. Omitting the installed block fails the actual request
 assertion. The runtime record is
-`D:/.ai-work/scratch/acolyte-validation-native-gates-dev-20260928/final-runtime-provenance.json`.
+`A:/scratch/acolyte-validation-native-gates-dev-20260928/final-runtime-provenance.json`.
 
 The same stage passes seven real VS Code groups and 16 UI actions/status observations:
 activation; Cancel/Install; automatic edits and zero/refill; override migration;
@@ -101,7 +101,7 @@ Install no-op, refresh no-op and hidden receipt controls fail exactly groups two
 and seven, with preceding groups passing. The unchanged older Stage A fails group five:
 malformed quoted scope wrongly empties the installed body. Stage B retains it and reports
 the source error. Complete profiles, screenshots and loaded-module witnesses are in
-`D:/.ai-work/scratch/acolyte-validation-native-gates-dev-20260928/native-results.json`.
+`A:/scratch/acolyte-validation-native-gates-dev-20260928/native-results.json`.
 
 Fresh Codex 0.145.0 runs also reproduced a separate history defect: a direct
 `exec_command` followed by `write_stdin` stayed unknown for both zero and nonzero exits.
@@ -109,7 +109,7 @@ The parser now joins exact process identity within one rollout and reads termina
 metadata only before stdout. Interactive input, duplicate ownership, conflicting calls
 and unrelated IDs do not manufacture a success. Incremental scans widen back to the
 owning command when needed and deduplicate the terminal observation.
-`D:/.ai-work/scratch/acolyte-wait-runtime-validation-61hUMH/report.json` records two
+`A:/scratch/acolyte-wait-runtime-validation-61hUMH/report.json` records two
 passing native outcomes and a bridge-disabled control that still executes the command
 and wait but fails the outcome assertion. Twelve isolated parser controls are recorded
 in `acolyte-wait-history-mutations-41lYsS/report.json`. Revision 3 reopens old completed
@@ -131,7 +131,7 @@ first and select its exact text, including the BOM case. Rebuild replaces four v
 poisoned vectors. An unavailable model produces the exact fallback warning and a usable
 keyword result while source and cache bytes are preserved.
 
-Central evidence is `D:/.ai-work/scratch/acolyte-validation-mcp-recall-dev-20260928`:
+Central evidence is `A:/scratch/acolyte-validation-mcp-recall-dev-20260928`:
 `cpu-semantic/evidence.json` and `native-recall-results.json`. Disabling semantic
 retrieval, rebuild and the fallback warning fails exactly native groups two, three
 and four, after preceding groups pass. Each control records changed loaded hashes,
@@ -142,7 +142,7 @@ retrieval cases, not a general quality or performance claim.
 
 ### Unreleased development batch: reviewed MCP approvals
 
-`D:/.ai-work/scratch/acolyte-validation-mcp-dev-20260928/results.json` binds the
+`A:/scratch/acolyte-validation-mcp-dev-20260928/results.json` binds the
 50-file MCP/semantic Stage A below to six passing real VS Code groups. Seven fresh
 Codex processes supply three individually approved successes and one executed failure,
 then prove exact-tool reuse without a prompt, a neighboring tool still prompting, and
@@ -160,9 +160,9 @@ a valid generated PNG, a missing file and invalid image bytes. All requested zer
 approvals. The valid result contained an `input_image` part in both the persisted output
 and the next provider request. Invalid image bytes produced only text, yet still emitted
 the same `imageView` completion event with no status. Missing input produced a plain
-output string. Evidence: `D:/.ai-work/scratch/acolyte-view-image-probe-hbRWef/evidence.json`.
+output string. Evidence: `A:/scratch/acolyte-view-image-probe-hbRWef/evidence.json`.
 Replacing the valid fixture with invalid bytes fails the structured-image assertion;
-`D:/.ai-work/scratch/acolyte-view-image-mutation-6jSmpc/report.json` records the changed
+`A:/scratch/acolyte-view-image-mutation-6jSmpc/report.json` records the changed
 script hash, advanced mtime and execution witness. No model inference or credentials
 were used, and no approval export was needed for these measured calls.
 
@@ -171,7 +171,7 @@ there was no distinct ambient `CODEX_HOME` override. Seventy
 `event_msg.item_completed` records contained `item.type = WebSearch`, with
 `action`, `id`, `query`, `results` and `type` fields, but no authoritative outcome status.
 There were no direct `web_search_call` or web end records in this sample. The report at
-`D:/.ai-work/scratch/acolyte-builtin-metadata-CvcHSs/metadata.json` retains only event/tool
+`A:/scratch/acolyte-builtin-metadata-CvcHSs/metadata.json` retains only event/tool
 types, field names, status metadata and counts, not prompts, arguments, URLs or results.
 This does not establish successful searches or fresh hosted-web approval behavior. A
 scripted provider fabricating hosted search output would not supply that missing proof.
@@ -181,7 +181,7 @@ exports remain absent, with no claim that the platform cannot support another pa
 
 ### Unreleased development batch: reviewed stored approvals and project imports
 
-Stage `D:/.ai-work/scratch/acolyte-approvals-dev-20260928-a` has 46 files, aggregate
+Stage `A:/scratch/acolyte-approvals-dev-20260928-a` has 46 files, aggregate
 SHA256 `a51916278925a2ef79846d39317b643fab9f99d3dc8701cbdae8604f311b4dab`.
 The receipt explicitly excludes the then-unfinished, unreferenced MCP config module;
 the staging wrapper verifies that exclusion has no production require. This is an
@@ -205,7 +205,7 @@ preliminary fixture incorrectly assumed `git diff` was auto-safe; the corrected 
 and recovery cases use measured supported planner inputs. Neither failed attempt is
 counted as product proof.
 
-`D:/.ai-work/scratch/acolyte-validation-approvals-dev-20260928/results.json` links the
+`A:/scratch/acolyte-validation-approvals-dev-20260928/results.json` links the
 complete positive and negative profiles and verifies identical harness hashes. A no-op
 reviewed writer fails exactly group two after activation passes. A no-op Finish change
 fails exactly group six after five earlier groups pass. Both have changed loaded-module
@@ -220,14 +220,14 @@ All these paths preserve original authored sources and deliberate-removal suppre
 
 The later combined MCP/semantic stage has 50 files and aggregate
 `d2b3c425a1fb623c6acde2bdd5f87f2511414ea0ff68022255e02598de3633a4` under
-`D:/.ai-work/scratch/acolyte-mcp-recall-dev-20260928-a`. The corresponding full source
+`A:/scratch/acolyte-mcp-recall-dev-20260928-a`. The corresponding full source
 suite passes 1,042 tests: 1,040 pass, two platform skips, no failures, no source changes
 during the run (`acolyte-features-suite-w3Hlil/report.json`). This suite result does not
 replace the separate native MCP and semantic UI acceptance work.
 
 ### Unreleased development batch: after-turn hook and native memory
 
-Final feature stage `D:/.ai-work/scratch/acolyte-features-dev-20260928-b` contains
+Final feature stage `A:/scratch/acolyte-features-dev-20260928-b` contains
 45 files, aggregate SHA256
 `ac8e3407f63619b4143bd4ac4d5618035f4e81fa00035d5227c574bed21617f1`.
 Version remains 1.5.10. No package, installation or release was needed.
@@ -239,7 +239,7 @@ repair/deletion; exact first and later passage selection from a UTF-8 BOM regist
 The last group reproduced a real defect in Stage A before the adapter/UI fix.
 Both selected ranges were inspected in editor screenshots, with source bytes preserved.
 
-Central evidence is under `D:/.ai-work/scratch/acolyte-validation-features-dev-20260928`:
+Central evidence is under `A:/scratch/acolyte-validation-features-dev-20260928`:
 `native-positive-b-result.json`, `native-final-custom/acceptance.json` and
 `stage-b-provenance.json`. Stage A's no-op hook writer, collapsed selection and disabled
 memory watcher fail exactly groups two, four and three respectively. Stage B's wrong BOM
@@ -256,7 +256,7 @@ hook; Codex's exact-definition review remains required.
 These runtime cases are bound to the earlier 42-file hook Stage A, aggregate
 `9716a249e22cc55af5112ea0535c4abe8659ba898ccbcdcf428f7fb070a2b8ad`.
 Their complete fixture evidence and helper/installer mutation reports are copied with
-byte checks into `D:/.ai-work/scratch/acolyte-validation-hook-dev-20260928`; its
+byte checks into `A:/scratch/acolyte-validation-hook-dev-20260928`; its
 `provenance.json` also verifies the frozen stage and unchanged 1.5.10 VSIX.
 
 `scripts/check-codex-memory-runtime.js` verifies native prompt loading from the final
@@ -273,12 +273,12 @@ CLOSED-VERIFIED for preexisting editor-open learning: the transcript watcher lea
 real completed command without Scan/Review/Apply, and the unchanged one-minute timer
 learns a deliberately missed notification. Disabling each callback fails its ingestion
 group. The isolated host evidence is
-`D:/.ai-work/scratch/acolyte-validation-background-dev-20260928/results.json`, bound
+`A:/scratch/acolyte-validation-background-dev-20260928/results.json`, bound
 to the earlier immutable recovery Stage B. It does not claim editorless or per-tool timing.
 
 ### Unreleased development batch: policy recovery and Codex derived guidance
 
-Final stage `D:/.ai-work/scratch/acolyte-recovery-dev-20260928-b` contains 38 files with
+Final stage `A:/scratch/acolyte-recovery-dev-20260928-b` contains 38 files with
 aggregate SHA256 `0bfd4d881ab7aac06545dca9642f06a2fd4aa3e73e530f8b313ebd20da669e2e`.
 It retains version 1.5.10; there was no package, installation, tag or release.
 Stage A supplied standalone runtime evidence; B differs only in extension.js to show
@@ -336,7 +336,7 @@ derived Accept fails exactly group nine after eight prior groups pass. Both cont
 record the actual button action, changed module hash and executed branch witness,
 then fail on missing on-disk output. Earlier incomplete harness attempts are retained
 and are not counted as successful mutation checks. Central evidence is at
-`D:/.ai-work/scratch/acolyte-validation-recovery-dev-20260928`, including
+`A:/scratch/acolyte-validation-recovery-dev-20260928`, including
 `native-final-positive-result.json`, both `native-final-*-noop-result.json` files,
 `native-final-stage-provenance.json`, runtime reports, mutation reports and screenshots.
 
@@ -415,7 +415,7 @@ all five earlier inventory flows, then fails the same group because the pending 
 survives a false success response. Its actual button click and changed-module execution
 are witnessed too.
 
-Evidence is retained at `D:/.ai-work/scratch/acolyte-validation-prune-dev-20260928`:
+Evidence is retained at `A:/scratch/acolyte-validation-prune-dev-20260928`:
 `provenance.json`, `tests.tap`, `default-runtime/evidence.json`,
 `custom-runtime/evidence.json`, `native-final-custom/acceptance.json`, mutation reports
 and the native screenshots. Provenance verifies all 37 final staged files against current
@@ -633,7 +633,7 @@ combined runtime group at the blocked action, and leaves the four earlier groups
 The dependent instruction group is explicitly not run after that failure. Module hashes,
 advanced timestamps and branch witnesses establish that each changed package ran;
 canonical package, source, VSIX and harness remain unchanged throughout each control.
-These results are recorded under `D:/.ai-work/scratch/acolyte-validation-1.5.10`.
+These results are recorded under `A:/scratch/acolyte-validation-1.5.10`.
 
 Shared ownership has explicit limits. A pre-ledger generated block remains an unowned
 baseline, even if its text equals one workspace's grant. Removing or altering a generated

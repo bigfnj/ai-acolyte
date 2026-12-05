@@ -26,7 +26,7 @@ Usage (run under the DevToolbox venv python, which carries onnxruntime + numpy +
 
 Model asset dirs (override with env vars):
     BENCH_MODELS_ROOT   default %LOCALAPPDATA%\\DevToolbox\\models
-    RECALL_MEMORY_DIR   corpus (default ~/.claude/projects/d---claude/memory)
+    RECALL_MEMORY_DIR   corpus (default: the store recall.py discovers, see recall.MEMORY_DIR)
 """
 import os, sys, json, time, argparse, importlib.util, urllib.request
 
@@ -38,8 +38,6 @@ import numpy as np
 import onnxruntime as ort
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MEM_DIR = os.environ.get("RECALL_MEMORY_DIR",
-                         os.path.expanduser(r"~/.claude/projects/d---claude/memory"))
 MODELS_ROOT = os.environ.get("BENCH_MODELS_ROOT",
                              os.path.expandvars(r"%LOCALAPPDATA%\DevToolbox\models"))
 EG_DIR     = os.path.join(MODELS_ROOT, "embeddinggemma-300m-onnx")
@@ -54,6 +52,7 @@ _spec = importlib.util.spec_from_file_location("recall", os.path.join(HERE, ".."
 recall = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(recall)                 # runs its runtime shim; a no-op inside the venv
 UNK, CLS, SEP = recall.UNK, recall.CLS, recall.SEP
+MEM_DIR = recall.MEMORY_DIR                      # RECALL_MEMORY_DIR if set, else recall's corpus discovery
 
 
 # ======================================================================================

@@ -771,7 +771,7 @@ and one read of the compiled file per push; `readCompiled` became test-only. `en
 a gateless agent with no block as settled (`vscode-extension/extension.js:4660#wants`), and the toggle
 counts that install as complete (`vscode-extension/extension.js:4703#installed`).
 `scripts/verify-release.ps1` compares `CLAUDE.md` with Claude's section
-(`scripts/verify-release.ps1:233#GetBytes`); its extraction was run alone under PowerShell 5.1 and 7
+(`scripts/verify-release.ps1:256#GetBytes`); its extraction was run alone under PowerShell 5.1 and 7
 against a per-agent compile with non-ASCII text, never through the release script.
 
 **Native Codex gates are left alone.** `src/codex-memory-gates.js` reads `~/.codex/memories` with
